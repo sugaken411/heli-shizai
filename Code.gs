@@ -1,0 +1,552 @@
+// =====================================================================
+// 資機材管理アプリ サーバ（Google Apps Script Webアプリ）
+// ・入口は doGet / doPost の2つだけ（エンドポイントは分けない）
+// ・データは1つのスプレッドシート。IDは Script Properties の SHEET_ID に保存
+// ・列は必ず1行目の見出し名で探す（固定の列番号は使わない）
+// ・秘密情報（署名鍵・返却受付キー）は Script Properties にだけ置く
+// =====================================================================
+const GAS_VERSION = "s1.0"; // s1.0(2026-12-11): 初版
+
+// ---------- シート定義（見出しの並び）。新しい列は末尾に足す ----------
+const SHEETS = {
+  users:    { name: "マスタ_ユーザー",   head: ["メールアドレス", "氏名", "役割", "パスワードハッシュ", "パスワードソルト", "有効", "登録日"] },
+  types:    { name: "マスタ_点検種別",   head: ["種別ID", "名称", "頻度", "並び順", "説明", "有効"] },
+  items:    { name: "マスタ_品目",       head: ["品目ID", "種別ID", "区分", "品名", "補足", "定数", "点検方法", "期限管理", "使用期限", "期限更新日", "期限更新者", "並び順", "有効"] },
+  schedule: { name: "マスタ_定期予定",   head: ["予定名", "ルール", "説明", "有効"] },
+  records:  { name: "DB_点検記録",       head: ["点検ID", "点検日", "種別ID", "種別名", "点検者", "開始時刻", "保存時刻", "所要秒", "総合判定", "異常件数", "異常項目", "期限切れ件数", "期限切れ見逃し件数", "期限間近件数", "備考", "詳細データ", "送信ID", "最終修正"] },
+  expiry:   { name: "DB_期限更新",       head: ["日時", "品目ID", "種別ID", "品名", "旧期限", "新期限", "更新者", "理由"] },
+  loans:    { name: "DB_貸出",           head: ["貸出ID", "区分", "物品", "番号", "相手先", "貸出日", "貸出者", "返却日", "返却受付者", "付属品確認", "返却経路", "備考", "登録日時"] },
+  logs:     { name: "DB_操作ログ",       head: ["日時", "利用者", "操作", "内容"] }
+};
+const RETURN_PARTS = ["バックボード本体", "ヘッドイモビ", "ベルト3本", "頸椎カラー"];
+const TOKEN_DAYS = 30;
+const TZ = "Asia/Tokyo";
+
+// =====================================================================
+// 共通ユーティリティ
+// =====================================================================
+function jsonOut(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
+}
+function ok(data) { return jsonOut(Object.assign({ status: "success", gasVersion: GAS_VERSION }, data || {})); }
+function ng(message, code) { return jsonOut({ status: "error", code: code || "error", message: message, gasVersion: GAS_VERSION }); }
+
+function props() { return PropertiesService.getScriptProperties(); }
+
+function getSs() {
+  const id = props().getProperty("SHEET_ID");
+  if (!id) throw new Error("初期設定がまだです（SHEET_IDなし）。管理者が初期設定を実行してください。");
+  return SpreadsheetApp.openById(id);
+}
+
+// 見出し名→列番号の対応表を作る（見出しの完全一致）
+function headerMap(headRow) {
+  const m = {};
+  headRow.forEach((h, i) => { m[String(h).trim()] = i; });
+  return m;
+}
+
+// シートを全部読み、見出し名をキーにしたオブジェクトの配列で返す（_rowは実シートの行番号）
+function readTable(key) {
+  const sh = getSs().getSheetByName(SHEETS[key].name);
+  if (!sh) throw new Error("シート「" + SHEETS[key].name + "」が見つかりません");
+  const values = sh.getDataRange().getValues();
+  if (values.length === 0) return { sheet: sh, map: {}, rows: [] };
+  const map = headerMap(values[0]);
+  const rows = [];
+  for (let r = 1; r < values.length; r++) {
+    const o = { _row: r + 1 };
+    Object.keys(map).forEach(h => { o[h] = values[r][map[h]]; });
+    rows.push(o);
+  }
+  return { sheet: sh, map: map, rows: rows };
+}
+
+// 1行を見出し名で組み立てて末尾に追加
+function appendByHeader(table, obj) {
+  const width = Math.max.apply(null, Object.values(table.map)) + 1;
+  const row = new Array(width).fill("");
+  Object.keys(obj).forEach(k => { if (table.map[k] !== undefined) row[table.map[k]] = obj[k]; });
+  table.sheet.appendRow(row);
+}
+
+// 既存行の指定列だけを書き換える
+function updateByHeader(table, rowNumber, obj) {
+  Object.keys(obj).forEach(k => {
+    if (table.map[k] !== undefined) table.sheet.getRange(rowNumber, table.map[k] + 1).setValue(obj[k]);
+  });
+}
+
+// 数式インジェクション対策：=,+,-,@ で始まる文字列は先頭に ' を付けて文字として保存する
+function safe(v, maxLen) {
+  if (v === null || v === undefined) return "";
+  if (typeof v === "number" || typeof v === "boolean") return v;
+  let s = String(v).slice(0, maxLen || 2000);
+  if (/^[=+\-@]/.test(s)) s = "'" + s;
+  return s;
+}
+
+function isYmd(s) { return /^\d{4}-\d{2}-\d{2}$/.test(String(s || "")); }
+function toYmd(v) {
+  if (!v) return "";
+  if (v instanceof Date) return Utilities.formatDate(v, TZ, "yyyy-MM-dd");
+  const s = String(v).trim().replace(/\//g, "-");
+  const m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  return m ? m[1] + "-" + ("0" + m[2]).slice(-2) + "-" + ("0" + m[3]).slice(-2) : "";
+}
+function nowStr() { return Utilities.formatDate(new Date(), TZ, "yyyy-MM-dd HH:mm:ss"); }
+function todayYmd() { return Utilities.formatDate(new Date(), TZ, "yyyy-MM-dd"); }
+function isOn(v) { return v === true || String(v).trim() === "○" || String(v).trim().toUpperCase() === "TRUE"; }
+
+function withLock(fn) {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(20000)) throw new Error("他の保存処理と重なりました。少し待ってからもう一度保存してください。");
+  try { return fn(); } finally { lock.releaseLock(); }
+}
+
+function writeLog(user, op, detail) {
+  try { appendByHeader(readTable("logs"), { "日時": nowStr(), "利用者": safe(user), "操作": safe(op), "内容": safe(detail, 500) }); } catch (e) { /* ログ失敗で本処理を止めない */ }
+}
+
+// =====================================================================
+// 認証（メール＋パスワード → HMAC署名トークン）
+// =====================================================================
+function bytesToHex(bytes) { return bytes.map(b => (b < 0 ? b + 256 : b).toString(16).padStart(2, "0")).join(""); }
+function hashPassword(password, salt) {
+  return bytesToHex(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(salt) + String(password)));
+}
+function getAuthSecret() {
+  let s = props().getProperty("AUTH_SECRET");
+  if (!s) { s = Utilities.getUuid() + Utilities.getUuid(); props().setProperty("AUTH_SECRET", s); }
+  return s;
+}
+function signToken(payload) {
+  const p = Utilities.base64EncodeWebSafe(JSON.stringify(payload), Utilities.Charset.UTF_8).replace(/=+$/, "");
+  const sig = Utilities.base64EncodeWebSafe(Utilities.computeHmacSha256Signature(p, getAuthSecret())).replace(/=+$/, "");
+  return p + "." + sig;
+}
+function verifyToken(token) {
+  if (!token || String(token).split(".").length !== 2) return null;
+  const parts = String(token).split(".");
+  const sig = Utilities.base64EncodeWebSafe(Utilities.computeHmacSha256Signature(parts[0], getAuthSecret())).replace(/=+$/, "");
+  if (sig !== parts[1]) return null;
+  try {
+    const payload = JSON.parse(Utilities.newBlob(Utilities.base64DecodeWebSafe(parts[0])).getDataAsString());
+    if (payload.exp && Date.now() > payload.exp) return null;
+    return payload;
+  } catch (e) { return null; }
+}
+
+// トークンの本人がまだ名簿で有効かも確認する（退職者などを無効化できるように）
+function currentUser(token) {
+  const p = verifyToken(token);
+  if (!p) return null;
+  const u = readTable("users").rows.find(r => String(r["メールアドレス"]).trim().toLowerCase() === p.email);
+  if (!u || !isOn(u["有効"])) return null;
+  return { email: p.email, name: String(u["氏名"] || p.email), isAdmin: String(u["役割"]).trim() === "管理者" };
+}
+
+// =====================================================================
+// 初期設定（1回だけ）：スプレッドシート作成・シート作成・初期データ投入
+// =====================================================================
+function setup() {
+  const pr = props();
+  let ss;
+  const id = pr.getProperty("SHEET_ID");
+  if (id) ss = SpreadsheetApp.openById(id);
+  else {
+    ss = SpreadsheetApp.create("資機材管理DB");
+    pr.setProperty("SHEET_ID", ss.getId());
+  }
+  Object.keys(SHEETS).forEach(key => {
+    const def = SHEETS[key];
+    let sh = ss.getSheetByName(def.name);
+    if (!sh) sh = ss.insertSheet(def.name);
+    if (sh.getLastRow() === 0) {
+      sh.getRange(1, 1, 1, def.head.length).setValues([def.head]).setFontWeight("bold");
+      sh.setFrozenRows(1);
+    }
+  });
+  const first = ss.getSheetByName("シート1") || ss.getSheetByName("Sheet1");
+  if (first && ss.getSheets().length > 1) ss.deleteSheet(first);
+  // 初期データは空のシートにだけ入れる（2回目以降は何もしない）
+  const seed = [["types", SEED_TYPES], ["items", SEED_ITEMS], ["schedule", SEED_SCHEDULE]];
+  seed.forEach(pair => {
+    const sh = ss.getSheetByName(SHEETS[pair[0]].name);
+    if (sh.getLastRow() === 1 && pair[1].length) {
+      sh.getRange(2, 1, pair[1].length, pair[1][0].length).setNumberFormat("@").setValues(pair[1]);
+    }
+  });
+  // 日付列は文字列(yyyy-MM-dd)で保存するため、品目の「使用期限」列を書式なしテキストに
+  const itemSh = ss.getSheetByName(SHEETS.items.name);
+  itemSh.getRange(1, SHEETS.items.head.indexOf("使用期限") + 1, itemSh.getMaxRows(), 1).setNumberFormat("@");
+  if (!pr.getProperty("RETURN_KEY")) pr.setProperty("RETURN_KEY", Utilities.getUuid().replace(/-/g, ""));
+  getAuthSecret();
+  return ss.getUrl();
+}
+
+// =====================================================================
+// GET：動作確認と初期設定
+// =====================================================================
+function doGet(e) {
+  try {
+    const action = e && e.parameter ? e.parameter.action : "";
+    if (action === "setup") {
+      if (props().getProperty("SHEET_ID")) return ok({ message: "初期設定は完了しています" });
+      setup();
+      return ok({ message: "初期設定を行いました" });
+    }
+    return ok({ message: "資機材管理API", ready: !!props().getProperty("SHEET_ID") });
+  } catch (err) {
+    return ng(String(err && err.message || err));
+  }
+}
+
+// =====================================================================
+// POST：すべての操作の入口
+// =====================================================================
+function doPost(e) {
+  let req;
+  try {
+    req = JSON.parse(e.postData.contents);
+  } catch (err) {
+    return ng("送信データを読み取れませんでした", "bad_request");
+  }
+  try {
+    const action = String(req.action || "");
+
+    // ---- ログイン不要の操作 ----
+    if (action === "bootstrap_status") return ok({ needsAdmin: readTable("users").rows.length === 0 });
+    if (action === "bootstrap_admin") return bootstrapAdmin(req);
+    if (action === "login") return login(req);
+    if (action === "return_check") return ok({ valid: checkReturnKey(req.k), parts: RETURN_PARTS });
+    if (action === "qr_return") return qrReturn(req);
+
+    // ---- ここから先はログイン必須 ----
+    const user = currentUser(req.token);
+    if (!user) return ng("ログインの有効期限が切れました。もう一度ログインしてください。", "auth");
+
+    switch (action) {
+      case "fetch_master": return fetchMaster(user);
+      case "submit_inspection": return submitInspection(req, user);
+      case "fetch_records": return fetchRecords(req);
+      case "update_expiry": return updateExpiry(req, user);
+      case "fetch_loans": return fetchLoans();
+      case "save_loan": return saveLoan(req, user);
+      case "return_loan": return returnLoan(req, user);
+      case "change_password": return changePassword(req, user);
+    }
+
+    // ---- ここから先は管理者のみ ----
+    if (!user.isAdmin) return ng("管理者のみの操作です", "forbidden");
+    switch (action) {
+      case "fetch_users": return fetchUsers();
+      case "save_user": return saveUser(req, user);
+      case "save_item": return saveItem(req, user);
+      case "fetch_expiry_log": return ok({ rows: plainRows(readTable("expiry").rows) });
+      case "get_return_key": return ok({ k: props().getProperty("RETURN_KEY") });
+    }
+    return ng("不明な操作です: " + action, "bad_request");
+  } catch (err) {
+    return ng(String(err && err.message || err));
+  }
+}
+
+function plainRows(rows) {
+  return rows.map(r => {
+    const o = {};
+    Object.keys(r).forEach(k => {
+      if (k === "_row") return;
+      o[k] = r[k] instanceof Date ? Utilities.formatDate(r[k], TZ, "yyyy-MM-dd HH:mm:ss") : r[k];
+    });
+    return o;
+  });
+}
+
+// ---------------------------------------------------------------------
+// 認証まわり
+// ---------------------------------------------------------------------
+function validPassword(p) { return typeof p === "string" && p.length >= 8 && p.length <= 100; }
+
+function bootstrapAdmin(req) {
+  return withLock(() => {
+    const t = readTable("users");
+    if (t.rows.length > 0) return ng("管理者は登録済みです", "forbidden");
+    const email = String(req.email || "").trim().toLowerCase();
+    if (!/^[^@\s]+@[^@\s]+$/.test(email)) return ng("メールアドレスの形が正しくありません");
+    if (!String(req.name || "").trim()) return ng("氏名を入力してください");
+    if (!validPassword(req.password)) return ng("パスワードは8文字以上にしてください");
+    const salt = Utilities.getUuid();
+    appendByHeader(t, { "メールアドレス": safe(email), "氏名": safe(req.name, 50), "役割": "管理者",
+      "パスワードハッシュ": hashPassword(req.password, salt), "パスワードソルト": salt, "有効": "○", "登録日": todayYmd() });
+    writeLog(email, "初回管理者登録", "");
+    return ok({});
+  });
+}
+
+function login(req) {
+  const email = String(req.email || "").trim().toLowerCase();
+  const u = readTable("users").rows.find(r => String(r["メールアドレス"]).trim().toLowerCase() === email);
+  if (!u || !isOn(u["有効"]) || hashPassword(String(req.password || ""), u["パスワードソルト"]) !== String(u["パスワードハッシュ"])) {
+    return ng("メールアドレスまたはパスワードが違います", "login");
+  }
+  const isAdmin = String(u["役割"]).trim() === "管理者";
+  const token = signToken({ email: email, iat: Date.now(), exp: Date.now() + TOKEN_DAYS * 86400000 });
+  writeLog(email, "ログイン", "");
+  return ok({ token: token, name: String(u["氏名"] || email), isAdmin: isAdmin });
+}
+
+function changePassword(req, user) {
+  if (!validPassword(req.newPassword)) return ng("新しいパスワードは8文字以上にしてください");
+  return withLock(() => {
+    const t = readTable("users");
+    const u = t.rows.find(r => String(r["メールアドレス"]).trim().toLowerCase() === user.email);
+    if (hashPassword(String(req.oldPassword || ""), u["パスワードソルト"]) !== String(u["パスワードハッシュ"])) return ng("今のパスワードが違います");
+    const salt = Utilities.getUuid();
+    updateByHeader(t, u._row, { "パスワードハッシュ": hashPassword(req.newPassword, salt), "パスワードソルト": salt });
+    writeLog(user.email, "パスワード変更", "");
+    return ok({});
+  });
+}
+
+function fetchUsers() {
+  return ok({ rows: readTable("users").rows.map(r => ({ email: r["メールアドレス"], name: r["氏名"], role: r["役割"], active: isOn(r["有効"]) })) });
+}
+
+// 利用者の追加・変更（パスワードを入れたときだけ再設定）
+function saveUser(req, admin) {
+  const email = String(req.email || "").trim().toLowerCase();
+  if (!/^[^@\s]+@[^@\s]+$/.test(email)) return ng("メールアドレスの形が正しくありません");
+  const role = req.role === "管理者" ? "管理者" : "看護師";
+  return withLock(() => {
+    const t = readTable("users");
+    const u = t.rows.find(r => String(r["メールアドレス"]).trim().toLowerCase() === email);
+    const data = { "氏名": safe(req.name, 50), "役割": role, "有効": req.active === false ? "" : "○" };
+    if (req.password) {
+      if (!validPassword(req.password)) return ng("パスワードは8文字以上にしてください");
+      const salt = Utilities.getUuid();
+      data["パスワードハッシュ"] = hashPassword(req.password, salt);
+      data["パスワードソルト"] = salt;
+    }
+    if (u) {
+      if (email === admin.email && (role !== "管理者" || req.active === false)) return ng("自分自身の管理者権限は外せません");
+      updateByHeader(t, u._row, data);
+    } else {
+      if (!req.password) return ng("新しい利用者には初期パスワードが必要です");
+      data["メールアドレス"] = safe(email);
+      data["登録日"] = todayYmd();
+      appendByHeader(t, data);
+    }
+    writeLog(admin.email, "利用者保存", email);
+    return ok({});
+  });
+}
+
+// ---------------------------------------------------------------------
+// マスタ（点検種別・品目・定期予定）をまとめて返す
+// ---------------------------------------------------------------------
+function fetchMaster(user) {
+  const types = readTable("types").rows.filter(r => isOn(r["有効"])).map(r => ({
+    id: String(r["種別ID"]), name: String(r["名称"]), freq: String(r["頻度"]), order: Number(r["並び順"]) || 0, desc: String(r["説明"] || "")
+  })).sort((a, b) => a.order - b.order);
+  const items = readTable("items").rows.filter(r => isOn(r["有効"])).map(r => ({
+    id: String(r["品目ID"]), typeId: String(r["種別ID"]), section: String(r["区分"] || ""), name: String(r["品名"]),
+    note: String(r["補足"] || ""), qty: r["定数"] === "" ? "" : Number(r["定数"]), method: String(r["点検方法"] || "確認"),
+    hasExpiry: isOn(r["期限管理"]), expiry: toYmd(r["使用期限"]), expiryBy: String(r["期限更新者"] || ""),
+    order: Number(r["並び順"]) || 0
+  })).sort((a, b) => a.order - b.order);
+  const schedule = readTable("schedule").rows.filter(r => isOn(r["有効"])).map(r => ({
+    name: String(r["予定名"]), rule: String(r["ルール"]), desc: String(r["説明"] || "")
+  }));
+  return ok({ types: types, items: items, schedule: schedule, user: user, returnParts: RETURN_PARTS });
+}
+
+// 管理者：品目の追加・変更（品目IDがあれば更新、なければ新規）
+function saveItem(req, admin) {
+  const it = req.item || {};
+  if (!String(it.typeId || "").trim() || !String(it.name || "").trim()) return ng("種別と品名は必須です");
+  const qty = it.qty === "" || it.qty === null || it.qty === undefined ? "" : Number(it.qty);
+  if (qty !== "" && (!isFinite(qty) || qty < 0)) return ng("定数は0以上の数字で入力してください");
+  if (it.expiry && !isYmd(it.expiry)) return ng("使用期限の日付が正しくありません");
+  return withLock(() => {
+    const t = readTable("items");
+    const data = { "種別ID": safe(it.typeId, 30), "区分": safe(it.section, 100), "品名": safe(it.name, 200), "補足": safe(it.note, 300),
+      "定数": qty, "点検方法": ["数", "確認", "番号", "枚数"].indexOf(it.method) >= 0 ? it.method : "確認",
+      "期限管理": it.hasExpiry ? "○" : "", "並び順": Number(it.order) || 0, "有効": it.active === false ? "" : "○" };
+    const row = it.id ? t.rows.find(r => String(r["品目ID"]) === String(it.id)) : null;
+    if (row) {
+      updateByHeader(t, row._row, data);
+    } else {
+      const sameType = t.rows.filter(r => String(r["種別ID"]) === String(it.typeId)).length;
+      data["品目ID"] = safe(it.typeId + "-" + ("00" + (sameType + 1)).slice(-3) + "-" + Utilities.getUuid().slice(0, 4));
+      if (!data["並び順"]) data["並び順"] = sameType + 1;
+      appendByHeader(t, data);
+    }
+    writeLog(admin.email, "品目保存", (it.id || "新規") + " " + it.name);
+    return ok({});
+  });
+}
+
+// ---------------------------------------------------------------------
+// 使用期限の更新（品目ごとに「一番早い期限」を1つ持つ）
+// ---------------------------------------------------------------------
+function updateExpiry(req, user) {
+  const newDate = String(req.newDate || "");
+  if (newDate && !isYmd(newDate)) return ng("使用期限の日付が正しくありません");
+  return withLock(() => {
+    const t = readTable("items");
+    const row = t.rows.find(r => String(r["品目ID"]) === String(req.itemId));
+    if (!row) return ng("品目が見つかりません: " + req.itemId);
+    const old = toYmd(row["使用期限"]);
+    updateByHeader(t, row._row, { "使用期限": newDate, "期限更新日": todayYmd(), "期限更新者": safe(user.name, 50) });
+    appendByHeader(readTable("expiry"), { "日時": nowStr(), "品目ID": safe(row["品目ID"]), "種別ID": safe(row["種別ID"]), "品名": safe(row["品名"]),
+      "旧期限": old, "新期限": newDate, "更新者": safe(user.name, 50), "理由": safe(req.reason, 200) });
+    return ok({ itemId: row["品目ID"], expiry: newDate });
+  });
+}
+
+// ---------------------------------------------------------------------
+// 点検の保存
+// ---------------------------------------------------------------------
+function submitInspection(req, user) {
+  const p = req.payload || {};
+  if (!isYmd(p.date)) return ng("点検日が正しくありません");
+  if (!String(p.typeId || "")) return ng("点検の種類がありません");
+  if (!Array.isArray(p.results)) return ng("点検結果がありません");
+  return withLock(() => {
+    const rec = readTable("records");
+    // 同じ送信IDが既にあれば二重保存しない（電波が悪く再送されたとき用）
+    if (p.clientSubmitId && rec.rows.some(r => String(r["送信ID"]) === String(p.clientSubmitId))) return ok({ duplicate: true });
+
+    const type = readTable("types").rows.find(r => String(r["種別ID"]) === String(p.typeId));
+    if (!type) return ng("点検の種類が見つかりません: " + p.typeId);
+    const items = readTable("items").rows.filter(r => String(r["種別ID"]) === String(p.typeId) && isOn(r["有効"]));
+
+    // 期限の集計は、保存時点のマスタの使用期限と点検日を比べる（研究用：見逃しの数を残す）
+    const resById = {};
+    p.results.forEach(x => { resById[String(x.itemId)] = x; });
+    let expired = 0, missed = 0, soon = 0;
+    const limit = new Date(p.date + "T00:00:00"); limit.setDate(limit.getDate() + 30);
+    const limitYmd = Utilities.formatDate(limit, TZ, "yyyy-MM-dd");
+    items.forEach(r => {
+      if (!isOn(r["期限管理"])) return;
+      const ex = toYmd(r["使用期限"]);
+      if (!ex) return;
+      if (ex < p.date) {
+        expired++;
+        const res = resById[String(r["品目ID"])];
+        if (res && res.status === "OK") missed++;
+      } else if (ex <= limitYmd) soon++;
+    });
+
+    const ngList = p.results.filter(x => x.status === "NG").map(x => String(x.name) + (x.note ? "（" + x.note + "）" : ""));
+    const started = Number(p.startedAt) || 0, finished = Number(p.finishedAt) || 0;
+    const seconds = started && finished && finished > started ? Math.round((finished - started) / 1000) : "";
+    const id = Utilities.formatDate(new Date(), TZ, "yyyyMMdd-HHmmss") + "-" + Utilities.getUuid().slice(0, 4);
+    appendByHeader(rec, {
+      "点検ID": id, "点検日": p.date, "種別ID": safe(p.typeId, 30), "種別名": safe(type["名称"]), "点検者": safe(user.name, 50),
+      "開始時刻": started ? Utilities.formatDate(new Date(started), TZ, "yyyy-MM-dd HH:mm:ss") : "",
+      "保存時刻": nowStr(), "所要秒": seconds, "総合判定": ngList.length ? "異常あり" : "異常なし",
+      "異常件数": ngList.length, "異常項目": safe(ngList.join(" / "), 2000), "期限切れ件数": expired,
+      "期限切れ見逃し件数": missed, "期限間近件数": soon, "備考": safe(p.memo, 1000),
+      "詳細データ": safe(JSON.stringify(p.results), 45000), "送信ID": safe(p.clientSubmitId, 80)
+    });
+    writeLog(user.email, "点検保存", id + " " + type["名称"]);
+    if (ngList.length) notifyAdmins("【資機材管理】" + type["名称"] + "点検で異常が報告されました",
+      "点検日: " + p.date + "\n点検者: " + user.name + "\n異常項目:\n・" + ngList.join("\n・") + (p.memo ? "\n備考: " + p.memo : ""));
+    return ok({ id: id, expired: expired, missed: missed, soon: soon });
+  });
+}
+
+// 管理者へのメール。失敗しても保存は成功扱い（メール不達で記録を失わない）
+function notifyAdmins(subject, body) {
+  try {
+    const to = readTable("users").rows.filter(r => String(r["役割"]).trim() === "管理者" && isOn(r["有効"])).map(r => String(r["メールアドレス"])).join(",");
+    if (to) MailApp.sendEmail({ to: to, subject: subject, body: body });
+  } catch (e) { /* メール失敗は記録だけ */ writeLog("system", "メール送信失敗", String(e)); }
+}
+
+// 期間内の点検記録（詳細データ付き）。日付は文字列で比較
+function fetchRecords(req) {
+  const from = isYmd(req.from) ? req.from : "0000-00-00", to = isYmd(req.to) ? req.to : "9999-99-99";
+  const rows = plainRows(readTable("records").rows).filter(r => {
+    const d = toYmd(r["点検日"]); r["点検日"] = d; return d >= from && d <= to;
+  });
+  return ok({ rows: rows });
+}
+
+// ---------------------------------------------------------------------
+// 貸出・借用
+// ---------------------------------------------------------------------
+function fetchLoans() {
+  const rows = plainRows(readTable("loans").rows).map(r => { r["貸出日"] = toYmd(r["貸出日"]); r["返却日"] = toYmd(r["返却日"]); return r; });
+  return ok({ rows: rows.reverse() });
+}
+
+function saveLoan(req, user) {
+  const l = req.loan || {};
+  if (["貸出", "借用"].indexOf(l.kind) < 0) return ng("区分が正しくありません");
+  if (!String(l.item || "").trim()) return ng("物品を入力してください");
+  if (!isYmd(l.date)) return ng("日付が正しくありません");
+  return withLock(() => {
+    const t = readTable("loans");
+    const id = "L" + Utilities.formatDate(new Date(), TZ, "yyyyMMddHHmmss") + Utilities.getUuid().slice(0, 3);
+    appendByHeader(t, { "貸出ID": id, "区分": l.kind, "物品": safe(l.item, 100), "番号": safe(l.no, 20), "相手先": safe(l.partner, 100),
+      "貸出日": l.date, "貸出者": safe(user.name, 50), "備考": safe(l.memo, 300), "登録日時": nowStr() });
+    writeLog(user.email, "貸出登録", id);
+    return ok({ id: id });
+  });
+}
+
+function returnLoan(req, user) {
+  if (!isYmd(req.date)) return ng("返却日が正しくありません");
+  return withLock(() => {
+    const t = readTable("loans");
+    const row = t.rows.find(r => String(r["貸出ID"]) === String(req.loanId));
+    if (!row) return ng("貸出記録が見つかりません");
+    if (toYmd(row["返却日"])) return ng("この貸出は返却済みです");
+    updateByHeader(t, row._row, { "返却日": req.date, "返却受付者": safe(req.receiver || user.name, 50),
+      "付属品確認": safe(req.parts, 200), "返却経路": "アプリ" });
+    writeLog(user.email, "返却登録", row["貸出ID"]);
+    return ok({});
+  });
+}
+
+// ---------------------------------------------------------------------
+// QRコードからの返却受付（ログイン不要。返却キーを知っている人だけ）
+// ---------------------------------------------------------------------
+function checkReturnKey(k) {
+  const key = props().getProperty("RETURN_KEY");
+  return !!key && String(k || "") === key;
+}
+
+function qrReturn(req) {
+  if (!checkReturnKey(req.k)) return ng("返却受付のQRコードが無効です。最新のQRコードを読み込んでください。", "forbidden");
+  const r = req.ret || {};
+  if (!isYmd(r.date)) return ng("返却日が正しくありません");
+  const no = String(r.no || "").trim();
+  if (!/^[0-9A-Za-z\-]{1,10}$/.test(no)) return ng("バックボード番号を入力してください");
+  if (!String(r.receiver || "").trim()) return ng("受け取った人の名前を入力してください");
+  const checked = Array.isArray(r.parts) ? r.parts.filter(p => RETURN_PARTS.indexOf(p) >= 0) : [];
+  const missing = RETURN_PARTS.filter(p => checked.indexOf(p) < 0);
+  const partsText = missing.length ? "不足: " + missing.join("・") : "全部あり";
+  return withLock(() => {
+    const t = readTable("loans");
+    // 同じ番号の未返却バックボード貸出があれば、その行に返却を書き込む
+    const open = t.rows.filter(x => String(x["区分"]) === "貸出" && String(x["番号"]).trim() === no && !toYmd(x["返却日"]) && String(x["物品"]).indexOf("バックボード") >= 0);
+    const data = { "返却日": r.date, "返却受付者": safe(r.receiver, 50), "付属品確認": partsText, "返却経路": "QR" };
+    let matched = false;
+    if (open.length) {
+      updateByHeader(t, open[open.length - 1]._row, data);
+      matched = true;
+    } else {
+      // 貸出記録がない返却も記録として残す（紙の時代に貸し出した分など）
+      appendByHeader(t, Object.assign({ "貸出ID": "R" + Utilities.formatDate(new Date(), TZ, "yyyyMMddHHmmss"), "区分": "貸出", "物品": "バックボード一式",
+        "番号": safe(no), "備考": "貸出記録なしで返却受付", "登録日時": nowStr() }, data));
+    }
+    writeLog("QR:" + String(r.receiver).slice(0, 30), "QR返却", "No." + no + " " + partsText);
+    if (missing.length) notifyAdmins("【資機材管理】バックボード返却で付属品が不足しています",
+      "返却日: " + r.date + "\nバックボード番号: " + no + "\n受け取り: " + r.receiver + "\n" + partsText);
+    return ok({ matched: matched, partsText: partsText });
+  });
+}

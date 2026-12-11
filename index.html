@@ -1,0 +1,819 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="資機材管理">
+<meta name="theme-color" content="#0f172a">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-180.png">
+<title>資機材管理</title>
+<style>
+/* ---------- 全体：高コントラスト・大きめ文字・押しやすいボタン（44px以上） ---------- */
+:root { --bg:#0f172a; --card:#1e293b; --line:#334155; --text:#f8fafc; --sub:#cbd5e1; --ok:#22c55e; --ng:#ef4444; --warn:#f59e0b; --accent:#38bdf8; }
+* { box-sizing: border-box; }
+body { margin:0; background:var(--bg); color:var(--text); font-family: -apple-system, "Hiragino Sans", "Noto Sans JP", sans-serif; font-size:17px; line-height:1.5; padding-bottom:84px; }
+header { position:sticky; top:0; z-index:5; background:#020617; padding:10px 14px; padding-top:calc(10px + env(safe-area-inset-top)); display:flex; align-items:center; gap:10px; border-bottom:1px solid var(--line); }
+header h1 { font-size:18px; margin:0; flex:1; }
+#syncBadge { font-size:13px; color:var(--sub); }
+main { padding:12px; max-width:900px; margin:0 auto; }
+.card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px; margin-bottom:12px; }
+h2 { font-size:19px; margin:4px 0 10px; }
+h3 { font-size:16px; margin:14px 0 6px; color:var(--accent); }
+button, .btn { min-height:48px; min-width:48px; padding:10px 16px; font-size:17px; border-radius:10px; border:1px solid var(--line); background:#334155; color:var(--text); cursor:pointer; }
+button.primary { background:#0284c7; border-color:#0284c7; font-weight:bold; }
+button.danger { background:#b91c1c; border-color:#b91c1c; }
+button:disabled { opacity:.5; }
+input, select, textarea { width:100%; min-height:48px; font-size:17px; padding:10px; border-radius:10px; border:1px solid var(--line); background:#0b1222; color:var(--text); }
+label { display:block; margin:10px 0 4px; color:var(--sub); font-size:15px; }
+.row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+.row > * { flex:1; }
+.muted { color:var(--sub); font-size:14px; }
+.hidden { display:none !important; }
+.msg { padding:12px; border-radius:10px; margin:10px 0; }
+.msg.err { background:#450a0a; border:1px solid var(--ng); }
+.msg.info { background:#082f49; border:1px solid var(--accent); }
+.msg.ok { background:#052e16; border:1px solid var(--ok); }
+/* 下のタブ */
+nav { position:fixed; bottom:0; left:0; right:0; background:#020617; border-top:1px solid var(--line); display:flex; padding-bottom:env(safe-area-inset-bottom); z-index:5; }
+nav button { flex:1; border:none; border-radius:0; background:none; font-size:13px; min-height:60px; color:var(--sub); padding:6px 2px; }
+nav button.on { color:var(--accent); font-weight:bold; }
+nav button .i { display:block; font-size:22px; }
+/* 点検の1行 */
+.item { border-top:1px solid var(--line); padding:10px 0; }
+.item .name { font-weight:bold; }
+.item .ctl { display:flex; gap:8px; margin-top:6px; flex-wrap:wrap; }
+.item .ctl button { flex:1; }
+.item .ctl input { flex:2; }
+button.sel-ok { background:var(--ok); border-color:var(--ok); color:#052e16; font-weight:bold; }
+button.sel-ng { background:var(--ng); border-color:var(--ng); font-weight:bold; }
+.badge { display:inline-block; padding:2px 8px; border-radius:8px; font-size:14px; margin-left:4px; }
+.b-exp { background:var(--ng); } .b-soon { background:var(--warn); color:#1c1917; } .b-ok { background:#14532d; } .b-none { background:#475569; }
+.list-btn { display:flex; width:100%; justify-content:space-between; align-items:center; text-align:left; margin-bottom:8px; }
+table { width:100%; border-collapse:collapse; font-size:15px; }
+th, td { border-bottom:1px solid var(--line); padding:8px 6px; text-align:left; vertical-align:top; }
+.stick-save { position:sticky; bottom:70px; background:var(--bg); padding:10px 0; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🧰 資機材管理</h1>
+  <span id="syncBadge"></span>
+  <button id="btnMenu" class="hidden" onclick="toggleMenu()">👤</button>
+</header>
+
+<main>
+  <div id="globalMsg"></div>
+
+  <!-- ===== ログイン ===== -->
+  <section id="v-login" class="card hidden">
+    <h2>ログイン</h2>
+    <label>メールアドレス</label><input id="lgEmail" type="email" autocomplete="username">
+    <label>パスワード</label><input id="lgPass" type="password" autocomplete="current-password">
+    <div style="margin-top:14px"><button class="primary" style="width:100%" onclick="doLogin()">ログイン</button></div>
+    <p class="muted">アカウントは管理者が作ります。パスワードを忘れたら管理者に再設定を頼んでください。</p>
+  </section>
+
+  <!-- ===== 初回だけ：管理者登録 ===== -->
+  <section id="v-boot" class="card hidden">
+    <h2>初回設定：管理者の登録</h2>
+    <p class="muted">まだ利用者がいません。最初の1人が管理者になります。</p>
+    <label>氏名</label><input id="bsName">
+    <label>メールアドレス</label><input id="bsEmail" type="email">
+    <label>パスワード（8文字以上）</label><input id="bsPass" type="password" autocomplete="new-password">
+    <div style="margin-top:14px"><button class="primary" style="width:100%" onclick="doBootstrap()">管理者として登録</button></div>
+  </section>
+
+  <!-- ===== 利用者メニュー ===== -->
+  <section id="v-menu" class="card hidden">
+    <h2 id="menuName"></h2>
+    <label>今のパスワード</label><input id="pwOld" type="password" autocomplete="current-password">
+    <label>新しいパスワード（8文字以上）</label><input id="pwNew" type="password" autocomplete="new-password">
+    <div class="row" style="margin-top:12px"><button onclick="changePassword()">パスワードを変更</button><button class="danger" onclick="logout()">ログアウト</button></div>
+  </section>
+
+  <!-- ===== ホーム ===== -->
+  <section id="v-home" class="hidden">
+    <div class="card"><h2 id="homeDate"></h2><div id="homeSchedule"></div></div>
+    <div class="card"><h2>今日の点検</h2><div id="homeTypes"></div></div>
+    <div class="card"><h2>使用期限</h2><div id="homeExpiry"></div></div>
+    <div class="card"><h2>貸出中・借用中</h2><div id="homeLoans"></div></div>
+  </section>
+
+  <!-- ===== 点検 ===== -->
+  <section id="v-inspect" class="hidden">
+    <div id="inspList" class="card"><h2>点検を選ぶ</h2><div id="inspTypes"></div></div>
+    <div id="inspForm" class="hidden">
+      <div class="card">
+        <div class="row"><h2 id="inspTitle" style="flex:3"></h2><button onclick="closeInspect()">戻る</button></div>
+        <div id="inspDesc" class="muted"></div>
+        <label>点検日</label><input id="inspDate" type="date" onchange="reopenInspect()">
+        <div class="muted" id="inspDraftNote"></div>
+      </div>
+      <div id="inspItems"></div>
+      <div class="card"><label>備考（申し送りなど）</label><textarea id="inspMemo" rows="3" oninput="saveDraft()"></textarea></div>
+      <div class="stick-save"><div id="inspLeft" class="muted" style="margin-bottom:6px"></div><button class="primary" style="width:100%" id="btnSave" onclick="saveInspect()">点検を保存</button></div>
+    </div>
+  </section>
+
+  <!-- ===== 使用期限 ===== -->
+  <section id="v-expiry" class="hidden">
+    <div class="card">
+      <h2>使用期限（日切れ）</h2>
+      <div class="row">
+        <button id="ef-exp" onclick="setExpFilter('exp')">期限切れ</button>
+        <button id="ef-soon" onclick="setExpFilter('soon')">30日以内</button>
+        <button id="ef-none" onclick="setExpFilter('none')">未登録</button>
+        <button id="ef-all" onclick="setExpFilter('all')">すべて</button>
+      </div>
+      <p class="muted">品目ごとに「一番早い期限」を1つ記録します。交換したら新しい期限に変えてください。</p>
+    </div>
+    <div id="expList"></div>
+  </section>
+
+  <!-- ===== 貸出・借用 ===== -->
+  <section id="v-loans" class="hidden">
+    <div class="card">
+      <h2>貸出・借用を記録</h2>
+      <div class="row">
+        <div><label>区分</label><select id="lnKind"><option>貸出</option><option>借用</option></select></div>
+        <div><label>日付</label><input id="lnDate" type="date"></div>
+      </div>
+      <label>物品</label>
+      <select id="lnItem" onchange="document.getElementById('lnItemOther').classList.toggle('hidden', this.value!=='その他')">
+        <option>バックボード一式</option><option>頸椎カラー</option><option>ヘッドイモビ</option><option>その他</option>
+      </select>
+      <input id="lnItemOther" class="hidden" placeholder="物品名" style="margin-top:6px">
+      <div class="row">
+        <div><label>番号（バックボードNo.など）</label><input id="lnNo" inputmode="numeric"></div>
+        <div><label>相手先（消防・病院など）</label><input id="lnPartner"></div>
+      </div>
+      <label>備考</label><input id="lnMemo">
+      <div style="margin-top:12px"><button class="primary" style="width:100%" onclick="saveLoan()">記録する</button></div>
+    </div>
+    <div class="card"><h2>貸出中・借用中</h2><div id="loanOpen"></div></div>
+    <div class="card"><h2>返却済み（最近30件）</h2><div id="loanDone"></div></div>
+  </section>
+
+  <!-- ===== 履歴 ===== -->
+  <section id="v-history" class="hidden">
+    <div class="card">
+      <h2>点検の履歴</h2>
+      <div class="row">
+        <div><label>から</label><input id="hsFrom" type="date"></div>
+        <div><label>まで</label><input id="hsTo" type="date"></div>
+      </div>
+      <div class="row" style="margin-top:10px"><button class="primary" onclick="loadHistory()">表示</button><button onclick="exportHistoryCsv()">CSV出力</button></div>
+    </div>
+    <div id="hsList"></div>
+  </section>
+
+  <!-- ===== 管理（管理者のみ） ===== -->
+  <section id="v-admin" class="hidden">
+    <div class="card">
+      <div class="row">
+        <button id="at-items" onclick="adminTab('items')">品目</button>
+        <button id="at-users" onclick="adminTab('users')">利用者</button>
+        <button id="at-qr" onclick="adminTab('qr')">返却QR</button>
+        <button id="at-research" onclick="adminTab('research')">研究データ</button>
+      </div>
+    </div>
+    <div id="adminBody"></div>
+  </section>
+</main>
+
+<nav id="nav" class="hidden">
+  <button id="n-home" onclick="go('home')"><span class="i">🏠</span>ホーム</button>
+  <button id="n-inspect" onclick="go('inspect')"><span class="i">✅</span>点検</button>
+  <button id="n-expiry" onclick="go('expiry')"><span class="i">⏳</span>期限</button>
+  <button id="n-loans" onclick="go('loans')"><span class="i">🔁</span>貸出</button>
+  <button id="n-history" onclick="go('history')"><span class="i">📋</span>履歴</button>
+  <button id="n-admin" class="hidden" onclick="go('admin')"><span class="i">⚙️</span>管理</button>
+</nav>
+
+<script src="config.js"></script>
+<script src="api.js"></script>
+<script>
+// =====================================================================
+// 状態（アプリ全体で使う値）
+// =====================================================================
+let master = null;        // 点検種別・品目・定期予定
+let todayRecords = [];    // 今日の点検記録（ホームの「済」表示用）
+let loans = [];           // 貸出・借用の一覧
+let curType = null;       // 開いている点検の種別ID
+let expFilter = "exp";
+let historyRows = [];
+
+const VIEWS = ["login", "boot", "menu", "home", "inspect", "expiry", "loans", "history", "admin"];
+
+// =====================================================================
+// 画面切り替えとメッセージ
+// =====================================================================
+function show(view) {
+  VIEWS.forEach(v => document.getElementById("v-" + v).classList.toggle("hidden", v !== view));
+  ["home", "inspect", "expiry", "loans", "history", "admin"].forEach(v => {
+    const b = document.getElementById("n-" + v); if (b) b.classList.toggle("on", v === view);
+  });
+  window.scrollTo(0, 0);
+}
+function msg(text, kind) {
+  const el = document.getElementById("globalMsg");
+  el.innerHTML = text ? `<div class="msg ${kind || "info"}">${esc(text)}</div>` : "";
+  if (text && kind !== "err") setTimeout(() => { if (el.textContent.indexOf(text) >= 0) el.innerHTML = ""; }, 6000);
+}
+// 内部エラーは表示、通信断は静かに（呼び出し側で端末保存する）
+function showError(e) {
+  if (e && e.code === "auth") { logout(true); msg("ログインの有効期限が切れました。もう一度ログインしてください。", "err"); return; }
+  msg(e && e.message ? e.message : String(e), "err");
+}
+function updateSyncBadge() {
+  const n = outboxList().length;
+  document.getElementById("syncBadge").textContent = n ? `未送信 ${n}件（電波が戻ったら自動送信）` : "";
+}
+
+// =====================================================================
+// 起動・ログイン
+// =====================================================================
+async function start() {
+  if (!localStorage.getItem("shizai_token")) {
+    show("login");
+    try { const r = await callApi("bootstrap_status", {}); if (r.needsAdmin) show("boot"); } catch (e) { /* 電波なし：ログイン画面のまま */ }
+    return;
+  }
+  afterLogin();
+}
+
+async function doLogin() {
+  const email = document.getElementById("lgEmail").value.trim();
+  const password = document.getElementById("lgPass").value;
+  if (!email || !password) { msg("メールアドレスとパスワードを入れてください", "err"); return; }
+  try {
+    const r = await callApi("login", { email: email, password: password });
+    localStorage.setItem("shizai_token", r.token);
+    localStorage.setItem("shizai_user", JSON.stringify({ name: r.name, isAdmin: r.isAdmin }));
+    document.getElementById("lgPass").value = "";
+    msg("");
+    afterLogin();
+  } catch (e) {
+    msg(isNetworkError(e) ? "電波がないためログインできません。電波のある場所でもう一度お試しください。" : e.message, "err");
+  }
+}
+
+async function doBootstrap() {
+  const name = document.getElementById("bsName").value.trim();
+  const email = document.getElementById("bsEmail").value.trim();
+  const password = document.getElementById("bsPass").value;
+  try {
+    await callApi("bootstrap_admin", { name: name, email: email, password: password });
+    msg("管理者を登録しました。ログインしてください。", "ok");
+    document.getElementById("lgEmail").value = email;
+    show("login");
+  } catch (e) { msg(e.message, "err"); }
+}
+
+function logout(silent) {
+  ["shizai_token", "shizai_user", "shizai_master"].forEach(k => localStorage.removeItem(k));
+  master = null;
+  document.getElementById("nav").classList.add("hidden");
+  document.getElementById("btnMenu").classList.add("hidden");
+  show("login");
+  if (!silent) msg("ログアウトしました", "info");
+}
+
+function currentUserInfo() { try { return JSON.parse(localStorage.getItem("shizai_user") || "{}"); } catch (e) { return {}; } }
+
+function toggleMenu() {
+  const m = document.getElementById("v-menu");
+  if (!m.classList.contains("hidden")) { go("home"); return; }
+  document.getElementById("menuName").textContent = (currentUserInfo().name || "") + " さん";
+  show("menu");
+}
+
+async function changePassword() {
+  try {
+    await callApi("change_password", { oldPassword: document.getElementById("pwOld").value, newPassword: document.getElementById("pwNew").value });
+    document.getElementById("pwOld").value = ""; document.getElementById("pwNew").value = "";
+    msg("パスワードを変更しました", "ok");
+  } catch (e) { showError(e); }
+}
+
+async function afterLogin() {
+  document.getElementById("nav").classList.remove("hidden");
+  document.getElementById("btnMenu").classList.remove("hidden");
+  document.getElementById("n-admin").classList.toggle("hidden", !currentUserInfo().isAdmin);
+  // 電波がなくても前回のマスタで動けるように、端末に控えを持つ
+  try { master = JSON.parse(localStorage.getItem("shizai_master") || "null"); } catch (e) { master = null; }
+  go("home");
+  await refreshMaster();
+  flushOutbox();
+  loadToday();
+  try { loans = (await callApi("fetch_loans", {})).rows; if (curView === "home") renderHome(); } catch (e) { /* 電波なし */ }
+}
+
+async function refreshMaster() {
+  try {
+    const r = await callApi("fetch_master", {});
+    master = { types: r.types, items: r.items, schedule: r.schedule, returnParts: r.returnParts };
+    localStorage.setItem("shizai_master", JSON.stringify(master));
+    const u = currentUserInfo(); u.name = r.user.name; u.isAdmin = r.user.isAdmin;
+    localStorage.setItem("shizai_user", JSON.stringify(u));
+    document.getElementById("n-admin").classList.toggle("hidden", !u.isAdmin);
+  } catch (e) {
+    if (!isNetworkError(e)) showError(e);
+  }
+  renderCurrent();
+}
+
+async function flushOutbox() {
+  const r = await outboxFlush((job, e) => msg("送信できなかった記録があります：" + e.message, "err"));
+  updateSyncBadge();
+  if (r.sent) { msg(`端末に保存していた ${r.sent} 件を送信しました`, "ok"); loadToday(); }
+}
+window.addEventListener("online", flushOutbox);
+document.addEventListener("visibilitychange", () => { if (!document.hidden && localStorage.getItem("shizai_token")) flushOutbox(); });
+
+// =====================================================================
+// タブ移動
+// =====================================================================
+let curView = "home";
+function go(view) {
+  curView = view;
+  show(view);
+  renderCurrent();
+}
+function renderCurrent() {
+  if (!master && curView !== "admin") { document.getElementById("homeTypes").innerHTML = '<p class="muted">読み込み中…</p>'; }
+  if (curView === "home") renderHome();
+  if (curView === "inspect" && !curType) renderInspectList();
+  if (curView === "expiry") renderExpiry();
+  if (curView === "loans") loadLoans();
+  if (curView === "history") initHistory();
+  if (curView === "admin") adminTab(adminCur);
+}
+
+// =====================================================================
+// 期限の判定と定期予定の判定
+// =====================================================================
+function addDaysYmd(ymd, n) { const d = new Date(ymd + "T00:00:00"); d.setDate(d.getDate() + n); return localYmd(d); }
+function expiryState(item, baseYmd) {
+  const base = baseYmd || localYmd();
+  if (!item.expiry) return "none";
+  if (item.expiry < base) return "exp";
+  if (item.expiry <= addDaysYmd(base, 30)) return "soon";
+  return "ok";
+}
+function expiryBadge(item) {
+  const s = expiryState(item);
+  const label = { exp: "期限切れ " + item.expiry, soon: "期限間近 " + item.expiry, ok: "期限 " + item.expiry, none: "期限未登録" }[s];
+  return `<span class="badge b-${s}">${esc(label)}</span>`;
+}
+// ルール：nth:週番号:曜日(0=日) / day:日 / date:MM-DD,MM-DD
+function scheduleHits(ymd) {
+  if (!master) return [];
+  const d = new Date(ymd + "T00:00:00");
+  const md = ymd.slice(5);
+  return master.schedule.filter(s => {
+    const p = s.rule.split(":");
+    if (p[0] === "nth") return d.getDay() === Number(p[2]) && Math.ceil(d.getDate() / 7) === Number(p[1]);
+    if (p[0] === "day") return d.getDate() === Number(p[1]);
+    if (p[0] === "date") return p[1].split(",").indexOf(md) >= 0;
+    return false;
+  });
+}
+
+// =====================================================================
+// ホーム
+// =====================================================================
+async function loadToday() {
+  try {
+    const t = localYmd();
+    const r = await callApi("fetch_records", { from: t, to: t });
+    todayRecords = r.rows;
+    if (curView === "home") renderHome();
+  } catch (e) { if (!isNetworkError(e)) showError(e); }
+}
+function renderHome() {
+  const t = localYmd();
+  const w = "日月火水木金土"[new Date().getDay()];
+  document.getElementById("homeDate").textContent = `${t.replace(/-/g, "/")}（${w}）`;
+  if (!master) return;
+  const hits = scheduleHits(t);
+  document.getElementById("homeSchedule").innerHTML = hits.length
+    ? hits.map(h => `<div class="msg info">🗓️ <b>${esc(h.name)}</b><br><span class="muted">${esc(h.desc)}</span></div>`).join("")
+    : '<p class="muted">今日の定期予定はありません</p>';
+  document.getElementById("homeTypes").innerHTML = master.types.map(ty => {
+    const done = todayRecords.filter(r => r["種別ID"] === ty.id);
+    const mark = done.length ? `<span class="badge b-ok">済 ${esc(done[done.length - 1]["点検者"])}</span>` : (ty.freq === "毎日" ? '<span class="badge b-soon">未実施</span>' : `<span class="muted">${esc(ty.freq)}</span>`);
+    return `<button class="list-btn" onclick="go('inspect');openInspect('${esc(ty.id)}')"><span>${esc(ty.name)}</span>${mark}</button>`;
+  }).join("");
+  const ex = master.items.filter(i => i.hasExpiry);
+  const nExp = ex.filter(i => expiryState(i) === "exp").length, nSoon = ex.filter(i => expiryState(i) === "soon").length, nNone = ex.filter(i => !i.expiry).length;
+  document.getElementById("homeExpiry").innerHTML =
+    `<button class="list-btn" onclick="expFilter='exp';go('expiry')"><span>期限切れ</span><span class="badge ${nExp ? "b-exp" : "b-ok"}">${nExp}件</span></button>` +
+    `<button class="list-btn" onclick="expFilter='soon';go('expiry')"><span>30日以内に期限</span><span class="badge ${nSoon ? "b-soon" : "b-ok"}">${nSoon}件</span></button>` +
+    `<button class="list-btn" onclick="expFilter='none';go('expiry')"><span>期限が未登録</span><span class="badge b-none">${nNone}件</span></button>`;
+  const open = loans.filter(l => !l["返却日"]);
+  document.getElementById("homeLoans").innerHTML = open.length
+    ? open.map(l => `<div>${esc(l["区分"])}：${esc(l["物品"])} ${l["番号"] ? "No." + esc(l["番号"]) : ""} → ${esc(l["相手先"])}（${esc(l["貸出日"])}〜）</div>`).join("")
+    : '<p class="muted">なし</p>';
+}
+
+// =====================================================================
+// 点検
+// =====================================================================
+function renderInspectList() {
+  if (!master) return;
+  document.getElementById("inspList").classList.remove("hidden");
+  document.getElementById("inspForm").classList.add("hidden");
+  document.getElementById("inspTypes").innerHTML = master.types.map(ty =>
+    `<button class="list-btn" onclick="openInspect('${esc(ty.id)}')"><span>${esc(ty.name)}<br><span class="muted">${esc(ty.desc)}</span></span><span class="muted">${esc(ty.freq)}</span></button>`).join("");
+}
+
+function draftKey() { return "shizai_draft_" + curType + "_" + document.getElementById("inspDate").value; }
+
+function openInspect(typeId) {
+  if (!master) { msg("マスタを読み込めていません。電波のある場所で一度開いてください。", "err"); return; }
+  curType = typeId;
+  const ty = master.types.find(t => t.id === typeId);
+  document.getElementById("inspList").classList.add("hidden");
+  document.getElementById("inspForm").classList.remove("hidden");
+  document.getElementById("inspTitle").textContent = ty.name;
+  document.getElementById("inspDesc").textContent = ty.desc;
+  document.getElementById("inspDate").value = localYmd();
+  reopenInspect();
+}
+function closeInspect() { curType = null; renderInspectList(); }
+
+// 点検日を変えたとき・開いたときに、下書きを読み込んで項目を描く
+function reopenInspect() {
+  let draft = null;
+  try { draft = JSON.parse(localStorage.getItem(draftKey()) || "null"); } catch (e) { draft = null; }
+  window.inspState = draft || { startedAt: Date.now(), res: {}, memo: "" };
+  document.getElementById("inspDraftNote").textContent = draft ? "途中まで入力した内容を復元しました" : "";
+  document.getElementById("inspMemo").value = inspState.memo || "";
+  renderInspectItems();
+}
+
+function saveDraft() {
+  inspState.memo = document.getElementById("inspMemo").value;
+  localStorage.setItem(draftKey(), JSON.stringify(inspState));
+  updateLeft();
+}
+
+function typeItems() { return master.items.filter(i => i.typeId === curType); }
+
+function renderInspectItems() {
+  const items = typeItems();
+  const sections = [];
+  items.forEach(i => { if (sections.indexOf(i.section) < 0) sections.push(i.section); });
+  document.getElementById("inspItems").innerHTML = sections.map((sec, si) => {
+    const rows = items.filter(i => i.section === sec).map(itemRow).join("");
+    return `<div class="card"><div class="row"><h3 style="flex:3">${esc(sec || "項目")}</h3><button onclick="allOk(${si})">ここを全部OK</button></div>${rows}</div>`;
+  }).join("");
+  window.inspSections = sections;
+  updateLeft();
+}
+
+function itemRow(i) {
+  const r = inspState.res[i.id] || {};
+  const qty = i.qty !== "" && i.qty !== null ? `定数 ${i.qty}` : "";
+  const extra = (i.method === "番号" || i.method === "枚数")
+    ? `<input inputmode="${i.method === "枚数" ? "numeric" : "text"}" placeholder="${i.method === "番号" ? "番号（例 19、21）" : "枚数"}" value="${esc(r.value || "")}" oninput="setVal('${i.id}', this.value)">` : "";
+  const exp = i.hasExpiry ? `<div style="margin-top:4px">${expiryBadge(i)} <button style="min-height:44px;font-size:15px;padding:4px 12px" onclick="editExpiryInline('${i.id}')">期限を変更</button></div><div id="expedit-${i.id}"></div>` : "";
+  return `<div class="item" id="it-${i.id}">
+    <div class="name">${esc(i.name)} <span class="muted">${esc(qty)}</span></div>
+    ${i.note ? `<div class="muted">${esc(i.note)}</div>` : ""}${exp}
+    <div class="ctl">${extra}
+      <button class="${r.status === "OK" ? "sel-ok" : ""}" onclick="setStatus('${i.id}','OK')">OK</button>
+      <button class="${r.status === "NG" ? "sel-ng" : ""}" onclick="setStatus('${i.id}','NG')">${i.method === "確認" ? "異常" : "不足・異常"}</button>
+    </div>
+    ${r.status === "NG" ? `<input placeholder="内容（実数・状況など）" value="${esc(r.note || "")}" oninput="setNote('${i.id}', this.value)" style="margin-top:6px">` : ""}
+  </div>`;
+}
+
+function rerenderItem(id) {
+  const i = master.items.find(x => x.id === id);
+  const el = document.getElementById("it-" + id);
+  if (i && el) el.outerHTML = itemRow(i);
+}
+function setStatus(id, s) { inspState.res[id] = Object.assign(inspState.res[id] || {}, { status: s }); saveDraft(); rerenderItem(id); }
+function setNote(id, v) { inspState.res[id] = Object.assign(inspState.res[id] || {}, { note: v }); saveDraft(); }
+function setVal(id, v) { inspState.res[id] = Object.assign(inspState.res[id] || {}, { value: v }); saveDraft(); }
+function allOk(si) {
+  const sec = inspSections[si];
+  typeItems().filter(i => i.section === sec).forEach(i => {
+    if (!inspState.res[i.id] || !inspState.res[i.id].status) inspState.res[i.id] = Object.assign(inspState.res[i.id] || {}, { status: "OK" });
+  });
+  saveDraft(); renderInspectItems();
+}
+function updateLeft() {
+  const items = typeItems();
+  const left = items.filter(i => !(inspState.res[i.id] && inspState.res[i.id].status)).length;
+  document.getElementById("inspLeft").textContent = left ? `未入力 ${left} 項目` : "全項目入力済み";
+}
+
+async function saveInspect() {
+  const items = typeItems();
+  const left = items.filter(i => !(inspState.res[i.id] && inspState.res[i.id].status));
+  if (left.length) { msg(`未入力の項目が ${left.length} 件あります（最初：${left[0].name}）`, "err"); document.getElementById("it-" + left[0].id).scrollIntoView({ block: "center" }); return; }
+  const ngNoNote = items.filter(i => inspState.res[i.id].status === "NG" && !String(inspState.res[i.id].note || "").trim());
+  if (ngNoNote.length) { msg(`「${ngNoNote[0].name}」の異常の内容を入れてください`, "err"); return; }
+  const date = document.getElementById("inspDate").value;
+  if (!inspState.clientSubmitId) { inspState.clientSubmitId = newSubmitId(); saveDraft(); }
+  const payload = {
+    date: date, typeId: curType, startedAt: inspState.startedAt, finishedAt: Date.now(),
+    memo: document.getElementById("inspMemo").value, clientSubmitId: inspState.clientSubmitId,
+    results: items.map(i => {
+      const r = inspState.res[i.id];
+      return { itemId: i.id, section: i.section, name: i.name, status: r.status, value: r.value || "", note: r.note || "", expiry: i.hasExpiry ? (i.expiry || "") : "" };
+    })
+  };
+  const btn = document.getElementById("btnSave");
+  btn.disabled = true; btn.textContent = "保存中…";
+  try {
+    const r = await callApi("submit_inspection", { payload: payload });
+    localStorage.removeItem(draftKey());
+    msg(r.duplicate ? "この点検は保存済みでした" : (r.expired ? `保存しました。期限切れの品目が ${r.expired} 件あります（期限タブで確認）` : "保存しました"), r.expired ? "err" : "ok");
+    closeInspect(); loadToday();
+  } catch (e) {
+    if (isNetworkError(e)) {
+      // 電波切れ：端末に保存して、電波が戻ったら自動で送る
+      outboxPut("submit_inspection", { payload: payload });
+      localStorage.removeItem(draftKey());
+      updateSyncBadge();
+      msg("端末に保存しました。電波が戻ったら自動で送信します。", "info");
+      closeInspect();
+    } else showError(e);
+  } finally { btn.disabled = false; btn.textContent = "点検を保存"; }
+}
+
+// =====================================================================
+// 使用期限
+// =====================================================================
+function setExpFilter(f) { expFilter = f; renderExpiry(); }
+function renderExpiry() {
+  ["exp", "soon", "none", "all"].forEach(f => document.getElementById("ef-" + f).classList.toggle("primary", f === expFilter));
+  if (!master) return;
+  const tName = id => (master.types.find(t => t.id === id) || {}).name || id;
+  let list = master.items.filter(i => i.hasExpiry);
+  if (expFilter !== "all") list = list.filter(i => expiryState(i) === expFilter);
+  list.sort((a, b) => (a.expiry || "9999").localeCompare(b.expiry || "9999"));
+  document.getElementById("expList").innerHTML = list.length ? `<div class="card">` + list.map(i => `
+    <div class="item"><div class="name">${esc(i.name)}</div>
+      <div class="muted">${esc(tName(i.typeId))}／${esc(i.section)}${i.expiryBy ? "／更新：" + esc(i.expiryBy) : ""}</div>
+      <div>${expiryBadge(i)} <button style="min-height:44px;font-size:15px;padding:4px 12px" onclick="editExpiryInline('${i.id}')">期限を変更</button></div>
+      <div id="expedit-${i.id}"></div></div>`).join("") + `</div>` : '<div class="card muted">該当する品目はありません</div>';
+}
+
+function editExpiryInline(id) {
+  const box = document.getElementById("expedit-" + id);
+  if (!box) return;
+  const i = master.items.find(x => x.id === id);
+  box.innerHTML = `<div class="row" style="margin-top:6px">
+    <input type="date" id="ed-${id}" value="${esc(i.expiry || "")}">
+    <select id="er-${id}"><option>交換した</option><option>新規登録</option><option>入力の訂正</option></select>
+    <button class="primary" onclick="saveExpiry('${id}')">保存</button></div>`;
+}
+
+async function saveExpiry(id) {
+  const newDate = document.getElementById("ed-" + id).value;
+  const reason = document.getElementById("er-" + id).value;
+  const i = master.items.find(x => x.id === id);
+  const apply = () => {
+    i.expiry = newDate; i.expiryBy = currentUserInfo().name || "";
+    localStorage.setItem("shizai_master", JSON.stringify(master));
+    if (curView === "expiry") renderExpiry(); else rerenderItem(id);
+  };
+  try {
+    await callApi("update_expiry", { itemId: id, newDate: newDate, reason: reason });
+    apply(); msg("期限を更新しました", "ok");
+  } catch (e) {
+    if (isNetworkError(e)) { outboxPut("update_expiry", { itemId: id, newDate: newDate, reason: reason }); updateSyncBadge(); apply(); msg("端末に保存しました。電波が戻ったら自動で送信します。", "info"); }
+    else showError(e);
+  }
+}
+
+// =====================================================================
+// 貸出・借用
+// =====================================================================
+async function loadLoans() {
+  if (!document.getElementById("lnDate").value) document.getElementById("lnDate").value = localYmd();
+  try {
+    const r = await callApi("fetch_loans", {});
+    loans = r.rows;
+  } catch (e) { if (!isNetworkError(e)) showError(e); }
+  renderLoans();
+}
+function renderLoans() {
+  const open = loans.filter(l => !l["返却日"]);
+  const done = loans.filter(l => l["返却日"]).slice(0, 30);
+  const parts = (master && master.returnParts) || [];
+  document.getElementById("loanOpen").innerHTML = open.length ? open.map(l => `
+    <div class="item"><div class="name">${esc(l["区分"])}：${esc(l["物品"])} ${l["番号"] ? "No." + esc(l["番号"]) : ""}</div>
+      <div class="muted">${esc(l["相手先"])}／${esc(l["貸出日"])}〜／記録：${esc(l["貸出者"])}${l["備考"] ? "／" + esc(l["備考"]) : ""}</div>
+      ${String(l["物品"]).indexOf("バックボード") >= 0 ? `<div class="row">${parts.map(p => `<label style="flex:none;margin:6px 10px 0 0"><input type="checkbox" class="rp-${l["貸出ID"]}" value="${esc(p)}" style="width:24px;min-height:24px"> ${esc(p)}</label>`).join("")}</div>` : ""}
+      <div class="row" style="margin-top:6px"><input type="date" id="rd-${l["貸出ID"]}" value="${localYmd()}"><button class="primary" onclick="returnLoan('${l["貸出ID"]}')">${l["区分"] === "借用" ? "返した" : "返却を受けた"}</button></div></div>`).join("") : '<p class="muted">なし</p>';
+  document.getElementById("loanDone").innerHTML = done.length ? `<table><tr><th>物品</th><th>相手先</th><th>期間</th><th>確認</th></tr>` + done.map(l =>
+    `<tr><td>${esc(l["物品"])} ${l["番号"] ? "No." + esc(l["番号"]) : ""}</td><td>${esc(l["相手先"])}</td><td>${esc(l["貸出日"])}〜${esc(l["返却日"])}</td><td>${esc(l["返却受付者"])}<br>${esc(l["付属品確認"])}（${esc(l["返却経路"])}）</td></tr>`).join("") + `</table>` : '<p class="muted">なし</p>';
+}
+async function saveLoan() {
+  const item = document.getElementById("lnItem").value === "その他" ? document.getElementById("lnItemOther").value.trim() : document.getElementById("lnItem").value;
+  const loan = { kind: document.getElementById("lnKind").value, item: item, no: document.getElementById("lnNo").value.trim(),
+    partner: document.getElementById("lnPartner").value.trim(), date: document.getElementById("lnDate").value, memo: document.getElementById("lnMemo").value.trim() };
+  if (!loan.item) { msg("物品を入れてください", "err"); return; }
+  if (!loan.partner) { msg("相手先を入れてください", "err"); return; }
+  try {
+    await callApi("save_loan", { loan: loan });
+    ["lnNo", "lnPartner", "lnMemo", "lnItemOther"].forEach(k => document.getElementById(k).value = "");
+    msg("記録しました", "ok"); loadLoans();
+  } catch (e) {
+    if (isNetworkError(e)) { outboxPut("save_loan", { loan: loan }); updateSyncBadge(); msg("端末に保存しました。電波が戻ったら自動で送信します。", "info"); }
+    else showError(e);
+  }
+}
+async function returnLoan(id) {
+  const boxes = Array.from(document.querySelectorAll(".rp-" + id));
+  let partsText = "";
+  if (boxes.length) {
+    const missing = boxes.filter(b => !b.checked).map(b => b.value);
+    partsText = missing.length ? "不足: " + missing.join("・") : "全部あり";
+  }
+  try {
+    await callApi("return_loan", { loanId: id, date: document.getElementById("rd-" + id).value, parts: partsText });
+    msg("返却を記録しました", "ok"); loadLoans();
+  } catch (e) { showError(isNetworkError(e) ? new Error("電波がないため返却を記録できませんでした。電波のある場所でもう一度押してください。") : e); }
+}
+
+// =====================================================================
+// 履歴
+// =====================================================================
+function initHistory() {
+  if (!document.getElementById("hsFrom").value) {
+    const t = localYmd();
+    document.getElementById("hsFrom").value = t.slice(0, 8) + "01";
+    document.getElementById("hsTo").value = t;
+  }
+}
+async function loadHistory() {
+  try {
+    const r = await callApi("fetch_records", { from: document.getElementById("hsFrom").value, to: document.getElementById("hsTo").value });
+    historyRows = r.rows.sort((a, b) => String(b["保存時刻"]).localeCompare(String(a["保存時刻"])));
+    renderHistory();
+  } catch (e) { showError(isNetworkError(e) ? new Error("電波がないため履歴を読み込めません") : e); }
+}
+function renderHistory() {
+  document.getElementById("hsList").innerHTML = historyRows.length ? historyRows.map((r, idx) => `
+    <div class="card"><button class="list-btn" onclick="toggleDetail(${idx})"><span>${esc(r["点検日"])} ${esc(r["種別名"])}<br><span class="muted">${esc(r["点検者"])}／${r["所要秒"] ? (r["所要秒"] < 60 ? r["所要秒"] + "秒" : Math.round(r["所要秒"] / 60) + "分") : ""}</span></span>
+      <span class="badge ${r["総合判定"] === "異常あり" ? "b-exp" : "b-ok"}">${esc(r["総合判定"])}</span></button>
+      ${r["異常項目"] ? `<div>異常：${esc(r["異常項目"])}</div>` : ""}${r["期限切れ件数"] ? `<div>期限切れ：${esc(r["期限切れ件数"])}件</div>` : ""}${r["備考"] ? `<div class="muted">備考：${esc(r["備考"])}</div>` : ""}
+      <div id="hd-${idx}" class="hidden"></div></div>`).join("") : '<div class="card muted">記録はありません</div>';
+}
+function toggleDetail(idx) {
+  const el = document.getElementById("hd-" + idx);
+  if (el.classList.toggle("hidden")) return;
+  let list = [];
+  try { list = JSON.parse(historyRows[idx]["詳細データ"] || "[]"); } catch (e) { list = []; }
+  el.innerHTML = `<table>${list.map(x => `<tr><td>${esc(x.section)}</td><td>${esc(x.name)}${x.value ? "（" + esc(x.value) + "）" : ""}</td><td>${x.status === "NG" ? "❌ " + esc(x.note) : "✅"}</td></tr>`).join("")}</table>`;
+}
+function downloadCsv(filename, header, rows) {
+  // CSVの数式インジェクション対策：=,+,-,@ で始まるセルの先頭に ' を付ける
+  const cell = v => { let s = String(v === null || v === undefined ? "" : v); if (/^[=+\-@]/.test(s)) s = "'" + s; return '"' + s.replace(/"/g, '""') + '"'; };
+  const csv = "﻿" + [header].concat(rows).map(r => r.map(cell).join(",")).join("\r\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+  a.download = filename; a.click();
+}
+function exportHistoryCsv() {
+  if (!historyRows.length) { msg("先に「表示」を押してください", "err"); return; }
+  const cols = ["点検ID", "点検日", "種別名", "点検者", "開始時刻", "保存時刻", "所要秒", "総合判定", "異常件数", "異常項目", "期限切れ件数", "期限切れ見逃し件数", "期限間近件数", "備考"];
+  downloadCsv(`点検履歴_${document.getElementById("hsFrom").value}_${document.getElementById("hsTo").value}.csv`, cols, historyRows.map(r => cols.map(c => r[c])));
+}
+
+// =====================================================================
+// 管理（管理者のみ）
+// =====================================================================
+let adminCur = "items";
+let adminType = "";
+let users = [];
+function adminTab(tab) {
+  adminCur = tab;
+  ["items", "users", "qr", "research"].forEach(t => document.getElementById("at-" + t).classList.toggle("primary", t === tab));
+  if (tab === "items") renderAdminItems();
+  if (tab === "users") loadUsers();
+  if (tab === "qr") renderQr();
+  if (tab === "research") renderResearch();
+}
+
+function renderAdminItems() {
+  if (!master) return;
+  if (!adminType) adminType = master.types[0].id;
+  const items = master.items.filter(i => i.typeId === adminType);
+  document.getElementById("adminBody").innerHTML = `<div class="card">
+    <label>点検の種類</label><select onchange="adminType=this.value;renderAdminItems()">${master.types.map(t => `<option value="${esc(t.id)}" ${t.id === adminType ? "selected" : ""}>${esc(t.name)}</option>`).join("")}</select>
+    <div style="margin-top:10px"><button class="primary" onclick="editItem('')">＋ 品目を追加</button></div>
+    <div id="itemEditor"></div>
+    <table style="margin-top:10px"><tr><th>区分</th><th>品名</th><th>定数</th><th>方法</th><th>期限</th></tr>
+    ${items.map(i => `<tr onclick="editItem('${i.id}')" style="cursor:pointer"><td>${esc(i.section)}</td><td>${esc(i.name)}</td><td>${esc(i.qty)}</td><td>${esc(i.method)}</td><td>${i.hasExpiry ? "○" : ""}</td></tr>`).join("")}</table>
+    <p class="muted">行を押すと編集できます。使わなくなった品目は「使う」のチェックを外します（記録は残ります）。</p></div>`;
+}
+function editItem(id) {
+  const i = id ? master.items.find(x => x.id === id) : { typeId: adminType, section: "", name: "", note: "", qty: "", method: "数", hasExpiry: false, order: "" };
+  document.getElementById("itemEditor").innerHTML = `<div class="card" style="margin-top:10px">
+    <h3>${id ? "品目の編集" : "品目の追加"}</h3>
+    <label>区分（置き場所・ポケットなど）</label><input id="ie-section" value="${esc(i.section)}">
+    <label>品名</label><input id="ie-name" value="${esc(i.name)}">
+    <label>補足</label><input id="ie-note" value="${esc(i.note)}">
+    <div class="row"><div><label>定数</label><input id="ie-qty" inputmode="numeric" value="${esc(i.qty)}"></div>
+    <div><label>点検方法</label><select id="ie-method">${["数", "確認", "番号", "枚数"].map(m => `<option ${m === i.method ? "selected" : ""}>${m}</option>`).join("")}</select></div>
+    <div><label>並び順</label><input id="ie-order" inputmode="numeric" value="${esc(i.order)}"></div></div>
+    <div class="row" style="margin-top:8px"><label style="flex:none"><input type="checkbox" id="ie-exp" ${i.hasExpiry ? "checked" : ""} style="width:24px;min-height:24px"> 使用期限を管理する</label>
+    <label style="flex:none"><input type="checkbox" id="ie-active" checked style="width:24px;min-height:24px"> 使う</label></div>
+    <div class="row" style="margin-top:10px"><button class="primary" onclick="saveItem('${esc(id)}')">保存</button><button onclick="document.getElementById('itemEditor').innerHTML=''">閉じる</button></div></div>`;
+  document.getElementById("itemEditor").scrollIntoView({ block: "start" });
+}
+async function saveItem(id) {
+  const item = { id: id, typeId: adminType, section: document.getElementById("ie-section").value.trim(), name: document.getElementById("ie-name").value.trim(),
+    note: document.getElementById("ie-note").value.trim(), qty: document.getElementById("ie-qty").value.trim(), method: document.getElementById("ie-method").value,
+    order: document.getElementById("ie-order").value.trim(), hasExpiry: document.getElementById("ie-exp").checked, active: document.getElementById("ie-active").checked };
+  try { await callApi("save_item", { item: item }); msg("品目を保存しました", "ok"); await refreshMaster(); }
+  catch (e) { showError(e); }
+}
+
+async function loadUsers() {
+  document.getElementById("adminBody").innerHTML = '<div class="card muted">読み込み中…</div>';
+  try { users = (await callApi("fetch_users", {})).rows; } catch (e) { showError(e); return; }
+  document.getElementById("adminBody").innerHTML = `<div class="card"><h2>利用者</h2>
+    <table><tr><th>氏名</th><th>メール</th><th>役割</th><th>状態</th></tr>${users.map((u, k) => `<tr onclick="editUser(${k})" style="cursor:pointer"><td>${esc(u.name)}</td><td>${esc(u.email)}</td><td>${esc(u.role)}</td><td>${u.active ? "有効" : "停止"}</td></tr>`).join("")}</table>
+    <div style="margin-top:10px"><button class="primary" onclick="editUser(-1)">＋ 利用者を追加</button></div><div id="userEditor"></div></div>`;
+}
+function editUser(k) {
+  const u = k >= 0 ? users[k] : { email: "", name: "", role: "看護師", active: true };
+  document.getElementById("userEditor").innerHTML = `<div class="card" style="margin-top:10px">
+    <label>氏名</label><input id="ue-name" value="${esc(u.name)}">
+    <label>メールアドレス</label><input id="ue-email" type="email" value="${esc(u.email)}" ${k >= 0 ? "readonly" : ""}>
+    <label>役割</label><select id="ue-role"><option ${u.role === "看護師" ? "selected" : ""}>看護師</option><option ${u.role === "管理者" ? "selected" : ""}>管理者</option></select>
+    <label>${k >= 0 ? "パスワードを再設定するときだけ入力" : "初期パスワード（8文字以上）"}</label><input id="ue-pass" type="text" autocomplete="off">
+    <label style="margin-top:10px"><input type="checkbox" id="ue-active" ${u.active ? "checked" : ""} style="width:24px;min-height:24px"> 有効（外すとログインできなくなります）</label>
+    <div style="margin-top:10px"><button class="primary" onclick="saveUser()">保存</button></div></div>`;
+}
+async function saveUser() {
+  try {
+    await callApi("save_user", { email: document.getElementById("ue-email").value.trim(), name: document.getElementById("ue-name").value.trim(),
+      role: document.getElementById("ue-role").value, password: document.getElementById("ue-pass").value, active: document.getElementById("ue-active").checked });
+    msg("利用者を保存しました", "ok"); loadUsers();
+  } catch (e) { showError(e); }
+}
+
+async function renderQr() {
+  document.getElementById("adminBody").innerHTML = '<div class="card muted">読み込み中…</div>';
+  try {
+    const r = await callApi("get_return_key", {});
+    const url = location.href.replace(/[^/]*$/, "") + "return.html?k=" + encodeURIComponent(r.k);
+    document.getElementById("adminBody").innerHTML = `<div class="card"><h2>バックボード返却受付のQRコード</h2>
+      <p>このURLをQRコードにして、置き場所や貸出簿に貼ってください。読み込んだ人はログインなしで「返却の記録」だけができます。</p>
+      <input readonly value="${esc(url)}" onclick="this.select()">
+      <div class="row" style="margin-top:10px"><button onclick="navigator.clipboard.writeText('${esc(url)}').then(()=>msg('コピーしました','ok'))">URLをコピー</button><button onclick="window.open('${esc(url)}')">開いて確認</button></div>
+      <p class="muted">このURLを知っている人は返却を記録できます。外部に漏れたときは、管理者がサーバ設定の返却キー（RETURN_KEY）を変えると古いQRは使えなくなります。</p></div>`;
+  } catch (e) { showError(e); }
+}
+
+// 研究用の集計（点検にかかった時間、異常、期限切れ、見逃し）
+async function renderResearch() {
+  const t = localYmd();
+  document.getElementById("adminBody").innerHTML = `<div class="card"><h2>研究データ</h2>
+    <div class="row"><div><label>から</label><input id="rsFrom" type="date" value="${t.slice(0, 8)}01"></div><div><label>まで</label><input id="rsTo" type="date" value="${t}"></div></div>
+    <div class="row" style="margin-top:10px"><button class="primary" onclick="loadResearch()">集計</button><button onclick="exportResearchCsv()">CSV出力</button></div>
+    <div id="rsBody"></div></div>`;
+}
+let researchRows = [];
+async function loadResearch() {
+  try {
+    const r = await callApi("fetch_records", { from: document.getElementById("rsFrom").value, to: document.getElementById("rsTo").value });
+    const by = {};
+    r.rows.forEach(x => {
+      const k = x["種別名"];
+      by[k] = by[k] || { n: 0, sec: [], ng: 0, exp: 0, missed: 0 };
+      by[k].n++; if (Number(x["所要秒"]) > 0) by[k].sec.push(Number(x["所要秒"]));
+      by[k].ng += Number(x["異常件数"]) || 0; by[k].exp += Number(x["期限切れ件数"]) || 0; by[k].missed += Number(x["期限切れ見逃し件数"]) || 0;
+    });
+    const med = a => { if (!a.length) return ""; const s = a.slice().sort((p, q) => p - q); const m = Math.floor(s.length / 2); return s.length % 2 ? s[m] : Math.round((s[m - 1] + s[m]) / 2); };
+    researchRows = Object.keys(by).map(k => [k, by[k].n, by[k].sec.length ? Math.round(by[k].sec.reduce((p, q) => p + q, 0) / by[k].sec.length) : "", med(by[k].sec), by[k].ng, by[k].exp, by[k].missed]);
+    document.getElementById("rsBody").innerHTML = `<table><tr><th>点検</th><th>回数</th><th>平均秒</th><th>中央値秒</th><th>異常</th><th>期限切れ</th><th>見逃し</th></tr>${researchRows.map(r => `<tr>${r.map(c => `<td>${esc(c)}</td>`).join("")}</tr>`).join("")}</table>
+      <p class="muted">「見逃し」＝期限切れの品目をOKとして保存した件数。所要秒＝点検画面を開いてから保存を押すまで。</p>`;
+  } catch (e) { showError(e); }
+}
+function exportResearchCsv() {
+  if (!researchRows.length) { msg("先に「集計」を押してください", "err"); return; }
+  downloadCsv(`研究データ_${document.getElementById("rsFrom").value}_${document.getElementById("rsTo").value}.csv`, ["点検", "回数", "平均秒", "中央値秒", "異常件数", "期限切れ件数", "期限切れ見逃し件数"], researchRows);
+}
+
+// =====================================================================
+// 起動
+// =====================================================================
+updateSyncBadge();
+start();
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+</script>
+</body>
+</html>
