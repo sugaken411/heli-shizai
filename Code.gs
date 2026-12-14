@@ -5,12 +5,12 @@
 // ・列は必ず1行目の見出し名で探す（固定の列番号は使わない）
 // ・秘密情報（署名鍵・返却受付キー）は Script Properties にだけ置く
 // =====================================================================
-const GAS_VERSION = "s1.0"; // s1.0(2026-12-11): 初版
+const GAS_VERSION = "s1.1"; // s1.1(2026-12-14): 点検種別・定期予定を管理画面から編集、記録方式（済チェック）追加 / s1.0(2026-12-11): 初版
 
 // ---------- シート定義（見出しの並び）。新しい列は末尾に足す ----------
 const SHEETS = {
   users:    { name: "マスタ_ユーザー",   head: ["メールアドレス", "氏名", "役割", "パスワードハッシュ", "パスワードソルト", "有効", "登録日"] },
-  types:    { name: "マスタ_点検種別",   head: ["種別ID", "名称", "頻度", "並び順", "説明", "有効"] },
+  types:    { name: "マスタ_点検種別",   head: ["種別ID", "名称", "頻度", "並び順", "説明", "有効", "記録方式"] },
   items:    { name: "マスタ_品目",       head: ["品目ID", "種別ID", "区分", "品名", "補足", "定数", "点検方法", "期限管理", "使用期限", "期限更新日", "期限更新者", "並び順", "有効"] },
   schedule: { name: "マスタ_定期予定",   head: ["予定名", "ルール", "説明", "有効"] },
   records:  { name: "DB_点検記録",       head: ["点検ID", "点検日", "種別ID", "種別名", "点検者", "開始時刻", "保存時刻", "所要秒", "総合判定", "異常件数", "異常項目", "期限切れ件数", "期限切れ見逃し件数", "期限間近件数", "備考", "詳細データ", "送信ID", "最終修正"] },
@@ -50,8 +50,15 @@ function headerMap(headRow) {
 function readTable(key) {
   const sh = getSs().getSheetByName(SHEETS[key].name);
   if (!sh) throw new Error("シート「" + SHEETS[key].name + "」が見つかりません");
-  const values = sh.getDataRange().getValues();
+  let values = sh.getDataRange().getValues();
   if (values.length === 0) return { sheet: sh, map: {}, rows: [] };
+  // 新しい版で増えた列が無ければ、見出しを末尾に追加する（既存の列や値は動かさない）
+  const missing = SHEETS[key].head.filter(h => values[0].map(x => String(x).trim()).indexOf(h) < 0);
+  if (missing.length) {
+    sh.getRange(1, values[0].length + 1, 1, missing.length).setValues([missing]).setFontWeight("bold");
+    if (key === "types" && missing.indexOf("記録方式") >= 0) migrateTypeMode_(sh, values);
+    values = sh.getDataRange().getValues();
+  }
   const map = headerMap(values[0]);
   const rows = [];
   for (let r = 1; r < values.length; r++) {
@@ -60,6 +67,15 @@ function readTable(key) {
     rows.push(o);
   }
   return { sheet: sh, map: map, rows: rows };
+}
+
+// s1.1：「記録方式」列を新しく作ったときの初期値。薬剤は紙の点検表で保管するため「済チェック」、他は「品目ごと」
+function migrateTypeMode_(sh, oldValues) {
+  const head = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].map(x => String(x).trim());
+  const cId = head.indexOf("種別ID"), cMode = head.indexOf("記録方式");
+  for (let r = 1; r < oldValues.length; r++) {
+    sh.getRange(r + 1, cMode + 1).setValue(String(oldValues[r][cId]) === "drug" ? "済チェック" : "品目ごと");
+  }
 }
 
 // 1行を見出し名で組み立てて末尾に追加
@@ -243,6 +259,8 @@ function doPost(e) {
       case "fetch_users": return fetchUsers();
       case "save_user": return saveUser(req, user);
       case "save_item": return saveItem(req, user);
+      case "save_type": return saveType(req, user);
+      case "save_schedules": return saveSchedules(req, user);
       case "fetch_expiry_log": return ok({ rows: plainRows(readTable("expiry").rows) });
       case "get_return_key": return ok({ k: props().getProperty("RETURN_KEY") });
     }
@@ -346,8 +364,10 @@ function saveUser(req, admin) {
 // マスタ（点検種別・品目・定期予定）をまとめて返す
 // ---------------------------------------------------------------------
 function fetchMaster(user) {
-  const types = readTable("types").rows.filter(r => isOn(r["有効"])).map(r => ({
-    id: String(r["種別ID"]), name: String(r["名称"]), freq: String(r["頻度"]), order: Number(r["並び順"]) || 0, desc: String(r["説明"] || "")
+  // 種別と定期予定は「使わない」ものも返す（管理画面で再開できるように）。画面側で active を見て絞る
+  const types = readTable("types").rows.map(r => ({
+    id: String(r["種別ID"]), name: String(r["名称"]), freq: String(r["頻度"]), order: Number(r["並び順"]) || 0, desc: String(r["説明"] || ""),
+    mode: String(r["記録方式"] || "品目ごと") === "済チェック" ? "済チェック" : "品目ごと", active: isOn(r["有効"])
   })).sort((a, b) => a.order - b.order);
   const items = readTable("items").rows.filter(r => isOn(r["有効"])).map(r => ({
     id: String(r["品目ID"]), typeId: String(r["種別ID"]), section: String(r["区分"] || ""), name: String(r["品名"]),
@@ -355,8 +375,8 @@ function fetchMaster(user) {
     hasExpiry: isOn(r["期限管理"]), expiry: toYmd(r["使用期限"]), expiryBy: String(r["期限更新者"] || ""),
     order: Number(r["並び順"]) || 0
   })).sort((a, b) => a.order - b.order);
-  const schedule = readTable("schedule").rows.filter(r => isOn(r["有効"])).map(r => ({
-    name: String(r["予定名"]), rule: String(r["ルール"]), desc: String(r["説明"] || "")
+  const schedule = readTable("schedule").rows.map(r => ({
+    name: String(r["予定名"]), rule: String(r["ルール"]), desc: String(r["説明"] || ""), active: isOn(r["有効"])
   }));
   return ok({ types: types, items: items, schedule: schedule, user: user, returnParts: RETURN_PARTS });
 }
@@ -383,6 +403,44 @@ function saveItem(req, admin) {
       appendByHeader(t, data);
     }
     writeLog(admin.email, "品目保存", (it.id || "新規") + " " + it.name);
+    return ok({});
+  });
+}
+
+// 管理者：点検の種類の追加・変更（種別IDがあれば更新、なければ新規）
+function saveType(req, admin) {
+  const t = req.type || {};
+  if (!String(t.name || "").trim()) return ng("点検の名前を入力してください");
+  return withLock(() => {
+    const tb = readTable("types");
+    const data = { "名称": safe(t.name, 100), "頻度": safe(t.freq, 50), "並び順": Number(t.order) || 0, "説明": safe(t.desc, 300),
+      "記録方式": t.mode === "済チェック" ? "済チェック" : "品目ごと", "有効": t.active === false ? "" : "○" };
+    const row = t.id ? tb.rows.find(r => String(r["種別ID"]) === String(t.id)) : null;
+    if (row) updateByHeader(tb, row._row, data);
+    else {
+      data["種別ID"] = "t" + Utilities.formatDate(new Date(), TZ, "yyMMddHHmmss");
+      if (!data["並び順"]) data["並び順"] = tb.rows.length + 1;
+      appendByHeader(tb, data);
+    }
+    writeLog(admin.email, "点検種別保存", (t.id || "新規") + " " + t.name);
+    return ok({});
+  });
+}
+
+// 管理者：定期予定をまとめて保存（一覧をそのまま置き換える）
+function saveSchedules(req, admin) {
+  const list = Array.isArray(req.list) ? req.list : null;
+  if (!list) return ng("定期予定の一覧がありません");
+  for (let i = 0; i < list.length; i++) {
+    if (!String(list[i].name || "").trim()) return ng((i + 1) + "行目：予定名を入力してください");
+    if (!/^(nth:[1-5]:[0-6]|day:([1-9]|[12][0-9]|3[01])|date:\d{2}-\d{2}(,\d{2}-\d{2})*)$/.test(String(list[i].rule || ""))) return ng((i + 1) + "行目：日にちの決め方が正しくありません");
+  }
+  return withLock(() => {
+    const tb = readTable("schedule");
+    const width = Math.max.apply(null, Object.values(tb.map)) + 1;
+    if (tb.sheet.getLastRow() > 1) tb.sheet.getRange(2, 1, tb.sheet.getLastRow() - 1, width).clearContent();
+    list.forEach(x => appendByHeader(tb, { "予定名": safe(x.name, 100), "ルール": String(x.rule), "説明": safe(x.desc, 300), "有効": x.active === false ? "" : "○" }));
+    writeLog(admin.email, "定期予定保存", list.length + "件");
     return ok({});
   });
 }
@@ -420,7 +478,8 @@ function submitInspection(req, user) {
 
     const type = readTable("types").rows.find(r => String(r["種別ID"]) === String(p.typeId));
     if (!type) return ng("点検の種類が見つかりません: " + p.typeId);
-    const items = readTable("items").rows.filter(r => String(r["種別ID"]) === String(p.typeId) && isOn(r["有効"]));
+    const checkOnly = String(type["記録方式"] || "") === "済チェック";
+    const items = checkOnly ? [] : readTable("items").rows.filter(r => String(r["種別ID"]) === String(p.typeId) && isOn(r["有効"]));
 
     // 期限の集計は、保存時点のマスタの使用期限と点検日を比べる（研究用：見逃しの数を残す）
     const resById = {};

@@ -11,32 +11,34 @@
 <title>資機材管理</title>
 <style>
 /* ---------- 全体：高コントラスト・大きめ文字・押しやすいボタン（44px以上） ---------- */
-:root { --bg:#0f172a; --card:#1e293b; --line:#334155; --text:#f8fafc; --sub:#cbd5e1; --ok:#22c55e; --ng:#ef4444; --warn:#f59e0b; --accent:#38bdf8; }
+:root { --bg:#0f172a; --card:#1e293b; --line:#334155; --text:#f8fafc; --sub:#cbd5e1; --ok:#22c55e; --ng:#ef4444; --warn:#f59e0b; --accent:#38bdf8; --bar:#020617; --input:#0b1222; --btn:#334155; --msgerr:#450a0a; --msginfo:#082f49; --msgok:#052e16; --badgeok:#14532d; }
+/* 明るい表示：直射日光の下でも読みやすいよう、白地に濃い文字 */
+body.light { --bg:#ffffff; --card:#f1f5f9; --line:#94a3b8; --text:#0f172a; --sub:#334155; --ok:#15803d; --ng:#b91c1c; --warn:#b45309; --accent:#0369a1; --bar:#e2e8f0; --input:#ffffff; --btn:#e2e8f0; --msgerr:#fee2e2; --msginfo:#e0f2fe; --msgok:#dcfce7; --badgeok:#bbf7d0; }
 * { box-sizing: border-box; }
 body { margin:0; background:var(--bg); color:var(--text); font-family: -apple-system, "Hiragino Sans", "Noto Sans JP", sans-serif; font-size:17px; line-height:1.5; padding-bottom:84px; }
-header { position:sticky; top:0; z-index:5; background:#020617; padding:10px 14px; padding-top:calc(10px + env(safe-area-inset-top)); display:flex; align-items:center; gap:10px; border-bottom:1px solid var(--line); }
+header { position:sticky; top:0; z-index:5; background:var(--bar); padding:10px 14px; padding-top:calc(10px + env(safe-area-inset-top)); display:flex; align-items:center; gap:10px; border-bottom:1px solid var(--line); }
 header h1 { font-size:18px; margin:0; flex:1; }
 #syncBadge { font-size:13px; color:var(--sub); }
 main { padding:12px; max-width:900px; margin:0 auto; }
 .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px; margin-bottom:12px; }
 h2 { font-size:19px; margin:4px 0 10px; }
 h3 { font-size:16px; margin:14px 0 6px; color:var(--accent); }
-button, .btn { min-height:48px; min-width:48px; padding:10px 16px; font-size:17px; border-radius:10px; border:1px solid var(--line); background:#334155; color:var(--text); cursor:pointer; }
+button, .btn { min-height:48px; min-width:48px; padding:10px 16px; font-size:17px; border-radius:10px; border:1px solid var(--line); background:var(--btn); color:var(--text); cursor:pointer; }
 button.primary { background:#0284c7; border-color:#0284c7; font-weight:bold; }
 button.danger { background:#b91c1c; border-color:#b91c1c; }
 button:disabled { opacity:.5; }
-input, select, textarea { width:100%; min-height:48px; font-size:17px; padding:10px; border-radius:10px; border:1px solid var(--line); background:#0b1222; color:var(--text); }
+input, select, textarea { width:100%; min-height:48px; font-size:17px; padding:10px; border-radius:10px; border:1px solid var(--line); background:var(--input); color:var(--text); }
 label { display:block; margin:10px 0 4px; color:var(--sub); font-size:15px; }
 .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
 .row > * { flex:1; }
 .muted { color:var(--sub); font-size:14px; }
 .hidden { display:none !important; }
 .msg { padding:12px; border-radius:10px; margin:10px 0; }
-.msg.err { background:#450a0a; border:1px solid var(--ng); }
-.msg.info { background:#082f49; border:1px solid var(--accent); }
-.msg.ok { background:#052e16; border:1px solid var(--ok); }
+.msg.err { background:var(--msgerr); border:1px solid var(--ng); }
+.msg.info { background:var(--msginfo); border:1px solid var(--accent); }
+.msg.ok { background:var(--msgok); border:1px solid var(--ok); }
 /* 下のタブ */
-nav { position:fixed; bottom:0; left:0; right:0; background:#020617; border-top:1px solid var(--line); display:flex; padding-bottom:env(safe-area-inset-bottom); z-index:5; }
+nav { position:fixed; bottom:0; left:0; right:0; background:var(--bar); border-top:1px solid var(--line); display:flex; padding-bottom:env(safe-area-inset-bottom); z-index:5; }
 nav button { flex:1; border:none; border-radius:0; background:none; font-size:13px; min-height:60px; color:var(--sub); padding:6px 2px; }
 nav button.on { color:var(--accent); font-weight:bold; }
 nav button .i { display:block; font-size:22px; }
@@ -46,21 +48,26 @@ nav button .i { display:block; font-size:22px; }
 .item .ctl { display:flex; gap:8px; margin-top:6px; flex-wrap:wrap; }
 .item .ctl button { flex:1; }
 .item .ctl input { flex:2; }
-button.sel-ok { background:var(--ok); border-color:var(--ok); color:#052e16; font-weight:bold; }
-button.sel-ng { background:var(--ng); border-color:var(--ng); font-weight:bold; }
-.badge { display:inline-block; padding:2px 8px; border-radius:8px; font-size:14px; margin-left:4px; }
-.b-exp { background:var(--ng); } .b-soon { background:var(--warn); color:#1c1917; } .b-ok { background:#14532d; } .b-none { background:#475569; }
+button.sel-ok { background:var(--ok); border-color:var(--ok); color:#fff; font-weight:bold; }
+button.sel-ng { background:var(--ng); border-color:var(--ng); color:#fff; font-weight:bold; }
+.badge { display:inline-block; padding:2px 8px; border-radius:8px; font-size:14px; margin-left:4px; color:#fff; }
+.b-exp { background:var(--ng); } .b-soon { background:var(--warn); color:#1c1917; } .b-ok { background:var(--badgeok); color:var(--text); } .b-none { background:#475569; }
 .list-btn { display:flex; width:100%; justify-content:space-between; align-items:center; text-align:left; margin-bottom:8px; }
 table { width:100%; border-collapse:collapse; font-size:15px; }
 th, td { border-bottom:1px solid var(--line); padding:8px 6px; text-align:left; vertical-align:top; }
 .stick-save { position:sticky; bottom:70px; background:var(--bg); padding:10px 0; }
+/* 画面ごとの「ここで何をするか」 */
+.hint { background:var(--msginfo); border-left:5px solid var(--accent); border-radius:8px; padding:10px 12px; margin-bottom:12px; font-size:15px; }
+.big-done { width:100%; min-height:72px; font-size:20px; }
+ol.guide li { margin-bottom:8px; }
 </style>
 </head>
 <body>
 <header>
   <h1>🧰 資機材管理</h1>
   <span id="syncBadge"></span>
-  <button id="btnMenu" class="hidden" onclick="toggleMenu()">👤</button>
+  <button id="btnTheme" onclick="toggleTheme()" aria-label="表示の明るさを切り替え">☀️</button>
+  <button id="btnMenu" class="hidden" onclick="toggleMenu()" aria-label="自分の設定">👤</button>
 </header>
 
 <main>
@@ -69,6 +76,7 @@ th, td { border-bottom:1px solid var(--line); padding:8px 6px; text-align:left; 
   <!-- ===== ログイン ===== -->
   <section id="v-login" class="card hidden">
     <h2>ログイン</h2>
+    <div class="hint">管理者から受け取ったメールアドレスとパスワードを入れて「ログイン」を押してください。</div>
     <label>メールアドレス</label><input id="lgEmail" type="email" autocomplete="username">
     <label>パスワード</label><input id="lgPass" type="password" autocomplete="current-password">
     <div style="margin-top:14px"><button class="primary" style="width:100%" onclick="doLogin()">ログイン</button></div>
@@ -88,6 +96,7 @@ th, td { border-bottom:1px solid var(--line); padding:8px 6px; text-align:left; 
   <!-- ===== 利用者メニュー ===== -->
   <section id="v-menu" class="card hidden">
     <h2 id="menuName"></h2>
+    <div class="row" style="margin-bottom:6px"><button onclick="showGuide(true);go('home')">📖 使い方を見る</button><button onclick="toggleTheme()">☀️／🌙 表示の明るさ</button></div>
     <label>今のパスワード</label><input id="pwOld" type="password" autocomplete="current-password">
     <label>新しいパスワード（8文字以上）</label><input id="pwNew" type="password" autocomplete="new-password">
     <div class="row" style="margin-top:12px"><button onclick="changePassword()">パスワードを変更</button><button class="danger" onclick="logout()">ログアウト</button></div>
@@ -95,6 +104,19 @@ th, td { border-bottom:1px solid var(--line); padding:8px 6px; text-align:left; 
 
   <!-- ===== ホーム ===== -->
   <section id="v-home" class="hidden">
+    <div id="guideCard" class="card hidden">
+      <h2>📖 はじめての方へ</h2>
+      <ol class="guide">
+        <li><b>✅ 点検</b>：下の「点検」を押し、行う点検を選びます。品目ごとに「OK」か「不足・異常」を押し、最後に「点検を保存」。</li>
+        <li><b>⏳ 期限</b>：使用期限が切れた物・近い物の一覧です。交換したら「期限を変更」で新しい期限を入れます。</li>
+        <li><b>🔁 貸出</b>：バックボードなどを貸した・借りたときに記録し、戻ったら「返却を受けた」を押します。</li>
+        <li><b>📋 履歴</b>：過去の点検結果を見たり、CSVで出したりできます。</li>
+        <li>電波がなくても入力は消えません。<b>「未送信」</b>と出ていたら、電波が戻ったときに自動で送られます。</li>
+        <li>右上の ☀️ で明るい表示に、👤 でパスワード変更・ログアウトができます。</li>
+      </ol>
+      <button class="primary" style="width:100%" onclick="showGuide(false)">わかった（閉じる）</button>
+    </div>
+    <div class="hint">今日やること（未実施の点検・期限切れ・貸出中の物）がここにまとまっています。押すとその画面に移ります。</div>
     <div class="card"><h2 id="homeDate"></h2><div id="homeSchedule"></div></div>
     <div class="card"><h2>今日の点検</h2><div id="homeTypes"></div></div>
     <div class="card"><h2>使用期限</h2><div id="homeExpiry"></div></div>
@@ -103,11 +125,12 @@ th, td { border-bottom:1px solid var(--line); padding:8px 6px; text-align:left; 
 
   <!-- ===== 点検 ===== -->
   <section id="v-inspect" class="hidden">
-    <div id="inspList" class="card"><h2>点検を選ぶ</h2><div id="inspTypes"></div></div>
+    <div id="inspList" class="card"><h2>点検を選ぶ</h2><div class="hint">これから行う点検を押してください。今日すでに済んでいるものには「済」が付きます。</div><div id="inspTypes"></div></div>
     <div id="inspForm" class="hidden">
       <div class="card">
         <div class="row"><h2 id="inspTitle" style="flex:3"></h2><button onclick="closeInspect()">戻る</button></div>
         <div id="inspDesc" class="muted"></div>
+        <div class="hint" id="inspHint"></div>
         <label>点検日</label><input id="inspDate" type="date" onchange="reopenInspect()">
         <div class="muted" id="inspDraftNote"></div>
       </div>
@@ -127,7 +150,7 @@ th, td { border-bottom:1px solid var(--line); padding:8px 6px; text-align:left; 
         <button id="ef-none" onclick="setExpFilter('none')">未登録</button>
         <button id="ef-all" onclick="setExpFilter('all')">すべて</button>
       </div>
-      <p class="muted">品目ごとに「一番早い期限」を1つ記録します。交換したら新しい期限に変えてください。</p>
+      <div class="hint">上のボタンで表示を切り替えます。品目ごとに「一番早い期限」を1つ記録します。交換したら「期限を変更」で新しい期限を入れてください。</div>
     </div>
     <div id="expList"></div>
   </section>
@@ -136,6 +159,7 @@ th, td { border-bottom:1px solid var(--line); padding:8px 6px; text-align:left; 
   <section id="v-loans" class="hidden">
     <div class="card">
       <h2>貸出・借用を記録</h2>
+      <div class="hint">「貸出」＝こちらの物を消防などに貸すとき。「借用」＝消防などの物を借りたとき。戻ったら下の一覧で返却を押します。</div>
       <div class="row">
         <div><label>区分</label><select id="lnKind"><option>貸出</option><option>借用</option></select></div>
         <div><label>日付</label><input id="lnDate" type="date"></div>
@@ -160,6 +184,7 @@ th, td { border-bottom:1px solid var(--line); padding:8px 6px; text-align:left; 
   <section id="v-history" class="hidden">
     <div class="card">
       <h2>点検の履歴</h2>
+      <div class="hint">期間を選んで「表示」。各記録を押すと、品目ごとの結果が開きます。</div>
       <div class="row">
         <div><label>から</label><input id="hsFrom" type="date"></div>
         <div><label>まで</label><input id="hsTo" type="date"></div>
@@ -172,8 +197,10 @@ th, td { border-bottom:1px solid var(--line); padding:8px 6px; text-align:left; 
   <!-- ===== 管理（管理者のみ） ===== -->
   <section id="v-admin" class="hidden">
     <div class="card">
-      <div class="row">
+      <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px">
+        <button id="at-types" onclick="adminTab('types')">点検の種類</button>
         <button id="at-items" onclick="adminTab('items')">品目</button>
+        <button id="at-sched" onclick="adminTab('sched')">定期予定</button>
         <button id="at-users" onclick="adminTab('users')">利用者</button>
         <button id="at-qr" onclick="adminTab('qr')">返却QR</button>
         <button id="at-research" onclick="adminTab('research')">研究データ</button>
@@ -206,6 +233,26 @@ let expFilter = "exp";
 let historyRows = [];
 
 const VIEWS = ["login", "boot", "menu", "home", "inspect", "expiry", "loans", "history", "admin"];
+
+// 使用中の点検の種類だけ（「使わない」にした種類は管理画面以外では出さない）
+function activeTypes() { return master ? master.types.filter(t => t.active !== false) : []; }
+
+// ---------- 表示の明るさ（端末ごとに保存） ----------
+function applyTheme() {
+  const light = localStorage.getItem("shizai_theme") === "light";
+  document.body.classList.toggle("light", light);
+  document.getElementById("btnTheme").textContent = light ? "🌙" : "☀️";
+  document.querySelector('meta[name="theme-color"]').setAttribute("content", light ? "#e2e8f0" : "#0f172a");
+}
+function toggleTheme() {
+  localStorage.setItem("shizai_theme", localStorage.getItem("shizai_theme") === "light" ? "dark" : "light");
+  applyTheme();
+}
+// ---------- 初めての人向けの使い方 ----------
+function showGuide(on) {
+  document.getElementById("guideCard").classList.toggle("hidden", !on);
+  if (!on) localStorage.setItem("shizai_guide_seen", "1");
+}
 
 // =====================================================================
 // 画面切り替えとメッセージ
@@ -304,6 +351,7 @@ async function afterLogin() {
   document.getElementById("n-admin").classList.toggle("hidden", !currentUserInfo().isAdmin);
   // 電波がなくても前回のマスタで動けるように、端末に控えを持つ
   try { master = JSON.parse(localStorage.getItem("shizai_master") || "null"); } catch (e) { master = null; }
+  if (!localStorage.getItem("shizai_guide_seen")) showGuide(true);
   go("home");
   await refreshMaster();
   flushOutbox();
@@ -373,7 +421,7 @@ function scheduleHits(ymd) {
   if (!master) return [];
   const d = new Date(ymd + "T00:00:00");
   const md = ymd.slice(5);
-  return master.schedule.filter(s => {
+  return master.schedule.filter(s => s.active !== false).filter(s => {
     const p = s.rule.split(":");
     if (p[0] === "nth") return d.getDay() === Number(p[2]) && Math.ceil(d.getDate() / 7) === Number(p[1]);
     if (p[0] === "day") return d.getDate() === Number(p[1]);
@@ -402,7 +450,7 @@ function renderHome() {
   document.getElementById("homeSchedule").innerHTML = hits.length
     ? hits.map(h => `<div class="msg info">🗓️ <b>${esc(h.name)}</b><br><span class="muted">${esc(h.desc)}</span></div>`).join("")
     : '<p class="muted">今日の定期予定はありません</p>';
-  document.getElementById("homeTypes").innerHTML = master.types.map(ty => {
+  document.getElementById("homeTypes").innerHTML = activeTypes().map(ty => {
     const done = todayRecords.filter(r => r["種別ID"] === ty.id);
     const mark = done.length ? `<span class="badge b-ok">済 ${esc(done[done.length - 1]["点検者"])}</span>` : (ty.freq === "毎日" ? '<span class="badge b-soon">未実施</span>' : `<span class="muted">${esc(ty.freq)}</span>`);
     return `<button class="list-btn" onclick="go('inspect');openInspect('${esc(ty.id)}')"><span>${esc(ty.name)}</span>${mark}</button>`;
@@ -426,8 +474,10 @@ function renderInspectList() {
   if (!master) return;
   document.getElementById("inspList").classList.remove("hidden");
   document.getElementById("inspForm").classList.add("hidden");
-  document.getElementById("inspTypes").innerHTML = master.types.map(ty =>
-    `<button class="list-btn" onclick="openInspect('${esc(ty.id)}')"><span>${esc(ty.name)}<br><span class="muted">${esc(ty.desc)}</span></span><span class="muted">${esc(ty.freq)}</span></button>`).join("");
+  document.getElementById("inspTypes").innerHTML = activeTypes().map(ty => {
+    const done = todayRecords.some(r => r["種別ID"] === ty.id);
+    return `<button class="list-btn" onclick="openInspect('${esc(ty.id)}')"><span>${esc(ty.name)}<br><span class="muted">${esc(ty.desc)}</span></span>${done ? '<span class="badge b-ok">今日 済</span>' : `<span class="muted">${esc(ty.freq)}</span>`}</button>`;
+  }).join("");
 }
 
 function draftKey() { return "shizai_draft_" + curType + "_" + document.getElementById("inspDate").value; }
@@ -440,6 +490,9 @@ function openInspect(typeId) {
   document.getElementById("inspForm").classList.remove("hidden");
   document.getElementById("inspTitle").textContent = ty.name;
   document.getElementById("inspDesc").textContent = ty.desc;
+  document.getElementById("inspHint").textContent = ty.mode === "済チェック"
+    ? "この点検は紙の点検表に記入して保管します。紙への記入が終わったら、下の大きなボタンを押してください（アプリでは「済」だけを記録します）。"
+    : "品目ごとに「OK」か「不足・異常」を押してください。全部そろっている区分は「ここを全部OK」で一度に入力できます。最後に一番下の「点検を保存」。";
   document.getElementById("inspDate").value = localYmd();
   reopenInspect();
 }
@@ -461,9 +514,19 @@ function saveDraft() {
   updateLeft();
 }
 
-function typeItems() { return master.items.filter(i => i.typeId === curType); }
+function curTypeObj() { return master.types.find(t => t.id === curType) || {}; }
+// 済チェックの種類は品目を入力しない（紙で記録）
+function typeItems() { return curTypeObj().mode === "済チェック" ? [] : master.items.filter(i => i.typeId === curType); }
 
 function renderInspectItems() {
+  const btn = document.getElementById("btnSave");
+  if (curTypeObj().mode === "済チェック") {
+    document.getElementById("inspItems").innerHTML = "";
+    btn.classList.add("big-done"); btn.textContent = "✅ 紙の点検表に記入しました（済にする）";
+    document.getElementById("inspLeft").textContent = "";
+    return;
+  }
+  btn.classList.remove("big-done"); btn.textContent = "点検を保存";
   const items = typeItems();
   const sections = [];
   items.forEach(i => { if (sections.indexOf(i.section) < 0) sections.push(i.section); });
@@ -508,6 +571,7 @@ function allOk(si) {
   saveDraft(); renderInspectItems();
 }
 function updateLeft() {
+  if (curTypeObj().mode === "済チェック") return;
   const items = typeItems();
   const left = items.filter(i => !(inspState.res[i.id] && inspState.res[i.id].status)).length;
   document.getElementById("inspLeft").textContent = left ? `未入力 ${left} 項目` : "全項目入力済み";
@@ -545,7 +609,7 @@ async function saveInspect() {
       msg("端末に保存しました。電波が戻ったら自動で送信します。", "info");
       closeInspect();
     } else showError(e);
-  } finally { btn.disabled = false; btn.textContent = "点検を保存"; }
+  } finally { btn.disabled = false; btn.textContent = curTypeObj().mode === "済チェック" ? "✅ 紙の点検表に記入しました（済にする）" : "点検を保存"; }
 }
 
 // =====================================================================
@@ -698,11 +762,88 @@ let adminType = "";
 let users = [];
 function adminTab(tab) {
   adminCur = tab;
-  ["items", "users", "qr", "research"].forEach(t => document.getElementById("at-" + t).classList.toggle("primary", t === tab));
+  ["types", "items", "sched", "users", "qr", "research"].forEach(t => document.getElementById("at-" + t).classList.toggle("primary", t === tab));
+  if (tab === "types") renderAdminTypes();
+  if (tab === "sched") renderAdminSched();
   if (tab === "items") renderAdminItems();
   if (tab === "users") loadUsers();
   if (tab === "qr") renderQr();
   if (tab === "research") renderResearch();
+}
+
+// ---------- 点検の種類 ----------
+function renderAdminTypes() {
+  if (!master) return;
+  document.getElementById("adminBody").innerHTML = `<div class="card"><h2>点検の種類</h2>
+    <div class="hint">点検の名前・頻度・並び順・記録のしかたを変えられます。「済チェック」にすると、紙の点検表に記入したかどうかだけを記録します。行を押すと編集できます。</div>
+    <table><tr><th>順</th><th>名前</th><th>頻度</th><th>記録</th><th>状態</th></tr>${master.types.map(t => `<tr onclick="editType('${esc(t.id)}')" style="cursor:pointer"><td>${esc(t.order)}</td><td>${esc(t.name)}</td><td>${esc(t.freq)}</td><td>${esc(t.mode)}</td><td>${t.active === false ? "使わない" : "使用中"}</td></tr>`).join("")}</table>
+    <div style="margin-top:10px"><button class="primary" onclick="editType('')">＋ 点検の種類を追加</button></div><div id="typeEditor"></div></div>`;
+}
+function editType(id) {
+  const t = id ? master.types.find(x => x.id === id) : { name: "", freq: "毎日", order: "", desc: "", mode: "品目ごと", active: true };
+  document.getElementById("typeEditor").innerHTML = `<div class="card" style="margin-top:10px">
+    <label>名前</label><input id="te-name" value="${esc(t.name)}">
+    <div class="row"><div><label>頻度（表示用。例：毎日、毎月、浜町待機の日）</label><input id="te-freq" value="${esc(t.freq)}"></div><div><label>並び順</label><input id="te-order" inputmode="numeric" value="${esc(t.order)}"></div></div>
+    <label>説明（点検画面の上に出ます）</label><input id="te-desc" value="${esc(t.desc)}">
+    <label>記録のしかた</label><select id="te-mode"><option value="品目ごと" ${t.mode !== "済チェック" ? "selected" : ""}>品目ごと（アプリで1つずつ点検）</option><option value="済チェック" ${t.mode === "済チェック" ? "selected" : ""}>済チェック（紙に記入し、アプリは済だけ）</option></select>
+    <label style="margin-top:10px"><input type="checkbox" id="te-active" ${t.active !== false ? "checked" : ""} style="width:24px;min-height:24px"> 使用中（外すと点検の一覧に出なくなります。記録は残ります）</label>
+    <div class="row" style="margin-top:10px"><button class="primary" onclick="saveType('${esc(id)}')">保存</button><button onclick="document.getElementById('typeEditor').innerHTML=''">閉じる</button></div></div>`;
+  document.getElementById("typeEditor").scrollIntoView({ block: "start" });
+}
+async function saveType(id) {
+  const type = { id: id, name: document.getElementById("te-name").value.trim(), freq: document.getElementById("te-freq").value.trim(),
+    order: document.getElementById("te-order").value.trim(), desc: document.getElementById("te-desc").value.trim(),
+    mode: document.getElementById("te-mode").value, active: document.getElementById("te-active").checked };
+  try { await callApi("save_type", { type: type }); msg("点検の種類を保存しました", "ok"); await refreshMaster(); }
+  catch (e) { showError(e); }
+}
+
+// ---------- 定期予定（第1火曜など） ----------
+let schedDraft = [];
+const WD = ["日", "月", "火", "水", "木", "金", "土"];
+function ruleText(rule) {
+  const p = String(rule).split(":");
+  if (p[0] === "nth") return `毎月 第${p[1]}${WD[Number(p[2])]}曜日`;
+  if (p[0] === "day") return `毎月 ${p[1]}日`;
+  if (p[0] === "date") return "毎年 " + p[1].split(",").map(x => Number(x.slice(0, 2)) + "月" + Number(x.slice(3)) + "日").join("・");
+  return rule;
+}
+function renderAdminSched() {
+  if (!master) return;
+  schedDraft = master.schedule.map(x => Object.assign({}, x));
+  drawSched();
+}
+function drawSched() {
+  document.getElementById("adminBody").innerHTML = `<div class="card"><h2>定期予定</h2>
+    <div class="hint">決まった日にホームへお知らせを出す予定です。日にちが変わったら、ここで直して最後に「まとめて保存」を押してください。</div>
+    ${schedDraft.map((x, k) => schedRow(x, k)).join("")}
+    <div class="row" style="margin-top:10px"><button onclick="schedDraft.push({name:'',rule:'nth:1:2',desc:'',active:true});drawSched()">＋ 予定を追加</button><button class="primary" onclick="saveSched()">まとめて保存</button></div></div>`;
+}
+function schedRow(x, k) {
+  const p = String(x.rule).split(":");
+  const kind = p[0];
+  return `<div class="item"><label>予定名</label><input value="${esc(x.name)}" oninput="schedDraft[${k}].name=this.value">
+    <label>日にちの決め方（今：${esc(ruleText(x.rule))}）</label>
+    <div class="row">
+      <select onchange="schedKind(${k}, this.value)"><option value="nth" ${kind === "nth" ? "selected" : ""}>毎月 第○ ○曜日</option><option value="day" ${kind === "day" ? "selected" : ""}>毎月 ○日</option><option value="date" ${kind === "date" ? "selected" : ""}>毎年 ○月○日</option></select>
+      ${kind === "nth" ? `<select onchange="schedSet(${k}, 'nth:'+this.value+':${p[2]}')">${[1, 2, 3, 4, 5].map(n => `<option value="${n}" ${String(n) === p[1] ? "selected" : ""}>第${n}</option>`).join("")}</select>
+        <select onchange="schedSet(${k}, 'nth:${p[1]}:'+this.value)">${WD.map((w, i) => `<option value="${i}" ${String(i) === p[2] ? "selected" : ""}>${w}曜日</option>`).join("")}</select>` : ""}
+      ${kind === "day" ? `<input inputmode="numeric" value="${esc(p[1])}" onchange="schedSet(${k}, 'day:'+this.value)" placeholder="日">` : ""}
+      ${kind === "date" ? `<input value="${esc(p[1])}" onchange="schedSet(${k}, 'date:'+this.value)" placeholder="例 01-01,07-01（月-日をカンマ区切り）">` : ""}
+    </div>
+    <label>説明</label><input value="${esc(x.desc)}" oninput="schedDraft[${k}].desc=this.value">
+    <div class="row" style="margin-top:6px"><label style="flex:none"><input type="checkbox" ${x.active !== false ? "checked" : ""} onchange="schedDraft[${k}].active=this.checked" style="width:24px;min-height:24px"> 使用中</label>
+    <button class="danger" style="flex:none" onclick="schedDraft.splice(${k},1);drawSched()">この予定を削除</button></div></div>`;
+}
+function schedKind(k, kind) { schedSet(k, kind === "nth" ? "nth:1:2" : kind === "day" ? "day:1" : "date:01-01"); }
+function schedSet(k, rule) {
+  // 「毎月○日」は 1〜31 の数字だけ受け付ける
+  if (rule.indexOf("day:") === 0) rule = "day:" + String(Number(rule.slice(4)) || 1);
+  schedDraft[k].rule = rule; drawSched();
+}
+async function saveSched() {
+  try { await callApi("save_schedules", { list: schedDraft }); msg("定期予定を保存しました", "ok"); await refreshMaster(); renderAdminSched(); }
+  catch (e) { showError(e); }
 }
 
 function renderAdminItems() {
@@ -710,6 +851,7 @@ function renderAdminItems() {
   if (!adminType) adminType = master.types[0].id;
   const items = master.items.filter(i => i.typeId === adminType);
   document.getElementById("adminBody").innerHTML = `<div class="card">
+    <div class="hint">点検の種類を選ぶと、その品目が並びます。行を押すと編集、「＋ 品目を追加」で追加できます。</div>
     <label>点検の種類</label><select onchange="adminType=this.value;renderAdminItems()">${master.types.map(t => `<option value="${esc(t.id)}" ${t.id === adminType ? "selected" : ""}>${esc(t.name)}</option>`).join("")}</select>
     <div style="margin-top:10px"><button class="primary" onclick="editItem('')">＋ 品目を追加</button></div>
     <div id="itemEditor"></div>
@@ -811,6 +953,7 @@ function exportResearchCsv() {
 // =====================================================================
 // 起動
 // =====================================================================
+applyTheme();
 updateSyncBadge();
 start();
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
