@@ -96,7 +96,22 @@ th.today, td.today { background:var(--msginfo) !important; }
     <label>メールアドレス</label><input id="lgEmail" type="email" autocomplete="username">
     <label>パスワード</label><input id="lgPass" type="password" autocomplete="current-password">
     <div style="margin-top:14px"><button class="primary" style="width:100%" onclick="doLogin()">ログイン</button></div>
-    <p class="muted">アカウントは管理者が作ります。パスワードを忘れたら管理者に再設定を頼んでください。</p>
+    <hr style="border:none;border-top:1px solid var(--line);margin:20px 0">
+    <h2>はじめての方</h2>
+    <p>まだアカウントがない方は、こちらから利用を申請してください。管理者が承認すると使えるようになります。</p>
+    <button style="width:100%" onclick="show('request')">📝 利用を申請する</button>
+    <p class="muted">パスワードを忘れたときは、管理者に再設定を頼んでください。</p>
+  </section>
+
+  <!-- ===== 利用申請（ログイン不要） ===== -->
+  <section id="v-request" class="card hidden">
+    <h2>📝 利用申請</h2>
+    <div class="hint">次の4つを入れて「申請する」を押してください。管理者にお知らせが届き、承認されるとログインできるようになります。</div>
+    <label>① 氏名</label><input id="rqName" autocomplete="name" placeholder="例 鹿児島 花子">
+    <label>② 職種</label><select id="rqJob"><option>看護師</option><option>医師</option><option>救急救命士</option><option>クラーク</option><option>整備士・CS</option><option>その他</option></select>
+    <label>③ メールアドレス（ログインに使います）</label><input id="rqEmail" type="email" autocomplete="email">
+    <label>④ パスワード（8文字以上・自分で決めます）</label><input id="rqPass" type="password" autocomplete="new-password">
+    <div class="row" style="margin-top:14px"><button onclick="show('login')">戻る</button><button class="primary" onclick="doRequest()">申請する</button></div>
   </section>
 
   <!-- ===== 初回だけ：管理者登録 ===== -->
@@ -147,7 +162,7 @@ th.today, td.today { background:var(--msginfo) !important; }
         <div class="row"><h2 id="inspTitle" style="flex:3"></h2><button onclick="closeInspect()">戻る</button></div>
         <div id="inspDesc" class="muted"></div>
         <div class="hint" id="inspHint"></div>
-        <div class="layout-switch" id="layoutSwitch"><button id="lay-grid" onclick="setLayout('grid')">📋 表で入力（紙と同じ）</button><button id="lay-card" onclick="setLayout('card')">📱 1つずつ入力</button></div>
+        <div class="layout-switch" id="layoutSwitch"><button id="lay-card" onclick="setLayout('card')">📱 1つずつ入力</button><button id="lay-grid" onclick="setLayout('grid')">📋 1週間の表で入力</button></div>
         <label>点検日</label><input id="inspDate" type="date" onchange="reopenInspect()">
         <div class="muted" id="inspDraftNote"></div>
       </div>
@@ -249,7 +264,7 @@ let curType = null;       // 開いている点検の種別ID
 let expFilter = "exp";
 let historyRows = [];
 
-const VIEWS = ["login", "boot", "menu", "home", "inspect", "expiry", "loans", "history", "admin"];
+const VIEWS = ["login", "request", "boot", "menu", "home", "inspect", "expiry", "loans", "history", "admin"];
 
 // 使用中の点検の種類だけ（「使わない」にした種類は管理画面以外では出さない）
 function activeTypes() { return master ? master.types.filter(t => t.active !== false) : []; }
@@ -322,6 +337,19 @@ async function doLogin() {
   } catch (e) {
     msg(isNetworkError(e) ? "電波がないためログインできません。電波のある場所でもう一度お試しください。" : e.message, "err");
   }
+}
+
+async function doRequest() {
+  const data = { name: document.getElementById("rqName").value.trim(), job: document.getElementById("rqJob").value,
+    email: document.getElementById("rqEmail").value.trim(), password: document.getElementById("rqPass").value };
+  if (!data.name || !data.email || !data.password) { msg("①〜④をすべて入れてください", "err"); return; }
+  try {
+    await callApi("request_access", data);
+    document.getElementById("rqPass").value = "";
+    document.getElementById("lgEmail").value = data.email;
+    show("login");
+    msg("申請しました。管理者が承認したら、そのメールアドレスとパスワードでログインできます。", "ok");
+  } catch (e) { msg(isNetworkError(e) ? "電波がないため申請できません。電波のある場所でもう一度お試しください。" : e.message, "err"); }
 }
 
 async function doBootstrap() {
@@ -472,7 +500,7 @@ function renderHome() {
     const mark = done.length ? `<span class="badge b-ok">済 ${esc(done[done.length - 1]["点検者"])}</span>` : (ty.freq === "毎日" ? '<span class="badge b-soon">未実施</span>' : `<span class="muted">${esc(ty.freq)}</span>`);
     return `<button class="list-btn" onclick="go('inspect');openInspect('${esc(ty.id)}')"><span>${esc(ty.name)}</span>${mark}</button>`;
   }).join("");
-  const ex = master.items.filter(i => i.hasExpiry);
+  const ex = master.items.filter(i => i.hasExpiry && i.active !== false);
   const nExp = ex.filter(i => expiryState(i) === "exp").length, nSoon = ex.filter(i => expiryState(i) === "soon").length, nNone = ex.filter(i => !i.expiry).length;
   document.getElementById("homeExpiry").innerHTML =
     `<button class="list-btn" onclick="expFilter='exp';go('expiry')"><span>期限切れ</span><span class="badge ${nExp ? "b-exp" : "b-ok"}">${nExp}件</span></button>` +
@@ -535,7 +563,7 @@ function saveDraft() {
 
 // ---------- 表の形（1週間分） ----------
 let weekRes = {};      // 日付 → { 品目ID: {status, value, note} }（その週の保存済み記録）
-function getLayout() { return localStorage.getItem("shizai_layout") || "grid"; }
+function getLayout() { return localStorage.getItem("shizai_layout") || "card"; }
 function setLayout(l) { localStorage.setItem("shizai_layout", l); renderInspectItems(); }
 function weekDates(ymd) {
   const d = new Date(ymd + "T00:00:00");
@@ -610,7 +638,7 @@ function cycleStatus(id) {
 
 function curTypeObj() { return master.types.find(t => t.id === curType) || {}; }
 // 済チェックの種類は品目を入力しない（紙で記録）
-function typeItems() { return curTypeObj().mode === "済チェック" ? [] : master.items.filter(i => i.typeId === curType); }
+function typeItems() { return curTypeObj().mode === "済チェック" ? [] : master.items.filter(i => i.typeId === curType && i.active !== false); }
 
 function renderInspectItems() {
   const btn = document.getElementById("btnSave");
@@ -729,7 +757,7 @@ function renderExpiry() {
   ["exp", "soon", "none", "all"].forEach(f => document.getElementById("ef-" + f).classList.toggle("primary", f === expFilter));
   if (!master) return;
   const tName = id => (master.types.find(t => t.id === id) || {}).name || id;
-  let list = master.items.filter(i => i.hasExpiry);
+  let list = master.items.filter(i => i.hasExpiry && i.active !== false);
   if (expFilter !== "all") list = list.filter(i => expiryState(i) === expFilter);
   list.sort((a, b) => (a.expiry || "9999").localeCompare(b.expiry || "9999"));
   document.getElementById("expList").innerHTML = list.length ? `<div class="card">` + list.map(i => `
@@ -868,7 +896,6 @@ function exportHistoryCsv() {
 // =====================================================================
 let adminCur = "items";
 let adminType = "";
-let users = [];
 function adminTab(tab) {
   adminCur = tab;
   ["types", "items", "sched", "users", "qr", "research"].forEach(t => document.getElementById("at-" + t).classList.toggle("primary", t === tab));
@@ -881,30 +908,61 @@ function adminTab(tab) {
 }
 
 // ---------- 点検の種類 ----------
+// ---------- 表で編集（エクセルのようにマスへ直接書き、最後に「まとめて保存」） ----------
+// cols: [{key, label, type:"text"|"num"|"select"|"check", options, width, readonly}]
+// 変更した行には色が付き、保存すると変更した行だけを送る
+let sheetState = null;
+function drawSheet(boxId, title, hint, cols, rows, onSave, addTemplate, extraHtml) {
+  sheetState = { boxId, title, hint, cols, rows: rows.map(r => Object.assign({ _dirty: false }, r)), onSave, addTemplate, extraHtml: extraHtml || "" };
+  renderSheet();
+}
+function renderSheet() {
+  const st = sheetState;
+  const cell = (r, c, k) => {
+    const v = r[c.key];
+    const on = `onchange="sheetSet(${k},'${c.key}',this)"`;
+    if (c.type === "check") return `<td style="text-align:center"><input type="checkbox" ${v ? "checked" : ""} ${on} style="width:28px;min-height:28px"></td>`;
+    if (c.type === "select") return `<td><select ${on} style="min-width:${c.width || 100}px">${c.options.map(o => `<option ${String(o) === String(v) ? "selected" : ""}>${esc(o)}</option>`).join("")}</select></td>`;
+    if (c.readonly && !r._new) return `<td style="min-width:${c.width || 100}px;text-align:left">${esc(v)}</td>`;
+    return `<td><input ${c.type === "num" ? 'inputmode="numeric"' : ""} ${c.placeholder ? `placeholder="${esc(c.placeholder)}"` : ""} value="${esc(v === undefined || v === null ? "" : v)}" ${on} style="min-width:${c.width || 100}px"></td>`;
+  };
+  const dirty = st.rows.filter(r => r._dirty).length;
+  document.getElementById(st.boxId).innerHTML = `<div class="card"><h2>${esc(st.title)}</h2><div class="hint">${st.hint}</div>${st.extraHtml}
+    <div class="grid-wrap"><table class="grid sheet"><thead><tr><th>#</th>${st.cols.map(c => `<th>${esc(c.label)}</th>`).join("")}</tr></thead>
+    <tbody>${st.rows.map((r, k) => `<tr style="${r._dirty ? "background:var(--msginfo)" : ""}"><td class="muted">${k + 1}</td>${st.cols.map(c => cell(r, c, k)).join("")}</tr>`).join("")}</tbody></table></div>
+    <div class="row" style="margin-top:10px">${st.addTemplate ? `<button onclick="sheetAdd()">＋ 行を追加</button>` : ""}<button class="primary" onclick="sheetSave()" ${dirty ? "" : "disabled"}>まとめて保存（${dirty}行）</button></div></div>`;
+}
+function sheetSet(k, key, el) {
+  const r = sheetState.rows[k];
+  r[key] = el.type === "checkbox" ? el.checked : el.value;
+  if (!r._dirty) { r._dirty = true; renderSheet(); }
+  else { const btn = document.querySelector(`#${sheetState.boxId} button.primary`); if (btn) btn.textContent = `まとめて保存（${sheetState.rows.filter(x => x._dirty).length}行）`; }
+}
+function sheetAdd() {
+  sheetState.rows.push(Object.assign({ _dirty: true, _new: true }, sheetState.addTemplate()));
+  renderSheet();
+  const inputs = document.querySelectorAll(`#${sheetState.boxId} tbody tr:last-child input:not([type=checkbox])`);
+  if (inputs.length) inputs[0].focus();
+}
+async function sheetSave() {
+  const changed = sheetState.rows.filter(r => r._dirty);
+  if (!changed.length) return;
+  const btn = document.querySelector(`#${sheetState.boxId} button.primary`);
+  btn.disabled = true; btn.textContent = "保存中…";
+  try { await sheetState.onSave(changed); msg(`${changed.length}行を保存しました`, "ok"); }
+  catch (e) { showError(isNetworkError(e) ? new Error("電波がないため保存できませんでした。電波のある場所でもう一度押してください。") : e); btn.disabled = false; btn.textContent = `まとめて保存（${changed.length}行）`; }
+}
+
+// ---------- 点検の種類 ----------
 function renderAdminTypes() {
   if (!master) return;
-  document.getElementById("adminBody").innerHTML = `<div class="card"><h2>点検の種類</h2>
-    <div class="hint">点検の名前・頻度・並び順・記録のしかたを変えられます。「済チェック」にすると、紙の点検表に記入したかどうかだけを記録します。行を押すと編集できます。</div>
-    <table><tr><th>順</th><th>名前</th><th>頻度</th><th>記録</th><th>状態</th></tr>${master.types.map(t => `<tr onclick="editType('${esc(t.id)}')" style="cursor:pointer"><td>${esc(t.order)}</td><td>${esc(t.name)}</td><td>${esc(t.freq)}</td><td>${esc(t.mode)}</td><td>${t.active === false ? "使わない" : "使用中"}</td></tr>`).join("")}</table>
-    <div style="margin-top:10px"><button class="primary" onclick="editType('')">＋ 点検の種類を追加</button></div><div id="typeEditor"></div></div>`;
-}
-function editType(id) {
-  const t = id ? master.types.find(x => x.id === id) : { name: "", freq: "毎日", order: "", desc: "", mode: "品目ごと", active: true };
-  document.getElementById("typeEditor").innerHTML = `<div class="card" style="margin-top:10px">
-    <label>名前</label><input id="te-name" value="${esc(t.name)}">
-    <div class="row"><div><label>頻度（表示用。例：毎日、毎月、浜町待機の日）</label><input id="te-freq" value="${esc(t.freq)}"></div><div><label>並び順</label><input id="te-order" inputmode="numeric" value="${esc(t.order)}"></div></div>
-    <label>説明（点検画面の上に出ます）</label><input id="te-desc" value="${esc(t.desc)}">
-    <label>記録のしかた</label><select id="te-mode"><option value="品目ごと" ${t.mode !== "済チェック" ? "selected" : ""}>品目ごと（アプリで1つずつ点検）</option><option value="済チェック" ${t.mode === "済チェック" ? "selected" : ""}>済チェック（紙に記入し、アプリは済だけ）</option></select>
-    <label style="margin-top:10px"><input type="checkbox" id="te-active" ${t.active !== false ? "checked" : ""} style="width:24px;min-height:24px"> 使用中（外すと点検の一覧に出なくなります。記録は残ります）</label>
-    <div class="row" style="margin-top:10px"><button class="primary" onclick="saveType('${esc(id)}')">保存</button><button onclick="document.getElementById('typeEditor').innerHTML=''">閉じる</button></div></div>`;
-  document.getElementById("typeEditor").scrollIntoView({ block: "start" });
-}
-async function saveType(id) {
-  const type = { id: id, name: document.getElementById("te-name").value.trim(), freq: document.getElementById("te-freq").value.trim(),
-    order: document.getElementById("te-order").value.trim(), desc: document.getElementById("te-desc").value.trim(),
-    mode: document.getElementById("te-mode").value, active: document.getElementById("te-active").checked };
-  try { await callApi("save_type", { type: type }); msg("点検の種類を保存しました", "ok"); await refreshMaster(); }
-  catch (e) { showError(e); }
+  drawSheet("adminBody", "点検の種類",
+    "マスを押して直接書き換え、最後に「まとめて保存」を押します。「記録」を「済チェック」にすると、紙の点検表に記入したかどうかだけを記録します。「使う」のチェックを外すと点検の一覧に出なくなります（記録は残ります）。",
+    [{ key: "order", label: "並び順", type: "num", width: 60 }, { key: "name", label: "名前", width: 180 }, { key: "freq", label: "頻度（表示用）", width: 120 },
+     { key: "mode", label: "記録", type: "select", options: ["品目ごと", "済チェック"] }, { key: "desc", label: "説明", width: 240 }, { key: "active", label: "使う", type: "check" }],
+    master.types.map(t => ({ id: t.id, order: t.order, name: t.name, freq: t.freq, mode: t.mode, desc: t.desc, active: t.active !== false })),
+    async rows => { await callApi("save_types", { list: rows.map(r => ({ id: r.id || "", name: String(r.name).trim(), freq: r.freq, order: r.order, desc: r.desc, mode: r.mode, active: r.active })) }); await refreshMaster(); renderAdminTypes(); },
+    () => ({ id: "", order: "", name: "", freq: "毎日", mode: "品目ごと", desc: "", active: true }));
 }
 
 // ---------- 定期予定（第1火曜など） ----------
@@ -955,64 +1013,52 @@ async function saveSched() {
   catch (e) { showError(e); }
 }
 
+// ---------- 品目（点検の種類ごとに表で編集） ----------
 function renderAdminItems() {
   if (!master) return;
   if (!adminType) adminType = master.types[0].id;
   const items = master.items.filter(i => i.typeId === adminType);
-  document.getElementById("adminBody").innerHTML = `<div class="card">
-    <div class="hint">点検の種類を選ぶと、その品目が並びます。行を押すと編集、「＋ 品目を追加」で追加できます。</div>
-    <label>点検の種類</label><select onchange="adminType=this.value;renderAdminItems()">${master.types.map(t => `<option value="${esc(t.id)}" ${t.id === adminType ? "selected" : ""}>${esc(t.name)}</option>`).join("")}</select>
-    <div style="margin-top:10px"><button class="primary" onclick="editItem('')">＋ 品目を追加</button></div>
-    <div id="itemEditor"></div>
-    <table style="margin-top:10px"><tr><th>区分</th><th>品名</th><th>定数</th><th>方法</th><th>期限</th></tr>
-    ${items.map(i => `<tr onclick="editItem('${i.id}')" style="cursor:pointer"><td>${esc(i.section)}</td><td>${esc(i.name)}</td><td>${esc(i.qty)}</td><td>${esc(i.method)}</td><td>${i.hasExpiry ? "○" : ""}</td></tr>`).join("")}</table>
-    <p class="muted">行を押すと編集できます。使わなくなった品目は「使う」のチェックを外します（記録は残ります）。</p></div>`;
-}
-function editItem(id) {
-  const i = id ? master.items.find(x => x.id === id) : { typeId: adminType, section: "", name: "", note: "", qty: "", method: "数", hasExpiry: false, order: "" };
-  document.getElementById("itemEditor").innerHTML = `<div class="card" style="margin-top:10px">
-    <h3>${id ? "品目の編集" : "品目の追加"}</h3>
-    <label>区分（置き場所・ポケットなど）</label><input id="ie-section" value="${esc(i.section)}">
-    <label>品名</label><input id="ie-name" value="${esc(i.name)}">
-    <label>補足</label><input id="ie-note" value="${esc(i.note)}">
-    <div class="row"><div><label>定数</label><input id="ie-qty" inputmode="numeric" value="${esc(i.qty)}"></div>
-    <div><label>点検方法</label><select id="ie-method">${["数", "確認", "番号", "枚数"].map(m => `<option ${m === i.method ? "selected" : ""}>${m}</option>`).join("")}</select></div>
-    <div><label>並び順</label><input id="ie-order" inputmode="numeric" value="${esc(i.order)}"></div></div>
-    <div class="row" style="margin-top:8px"><label style="flex:none"><input type="checkbox" id="ie-exp" ${i.hasExpiry ? "checked" : ""} style="width:24px;min-height:24px"> 使用期限を管理する</label>
-    <label style="flex:none"><input type="checkbox" id="ie-active" checked style="width:24px;min-height:24px"> 使う</label></div>
-    <div class="row" style="margin-top:10px"><button class="primary" onclick="saveItem('${esc(id)}')">保存</button><button onclick="document.getElementById('itemEditor').innerHTML=''">閉じる</button></div></div>`;
-  document.getElementById("itemEditor").scrollIntoView({ block: "start" });
-}
-async function saveItem(id) {
-  const item = { id: id, typeId: adminType, section: document.getElementById("ie-section").value.trim(), name: document.getElementById("ie-name").value.trim(),
-    note: document.getElementById("ie-note").value.trim(), qty: document.getElementById("ie-qty").value.trim(), method: document.getElementById("ie-method").value,
-    order: document.getElementById("ie-order").value.trim(), hasExpiry: document.getElementById("ie-exp").checked, active: document.getElementById("ie-active").checked };
-  try { await callApi("save_item", { item: item }); msg("品目を保存しました", "ok"); await refreshMaster(); }
-  catch (e) { showError(e); }
+  const sel = `<label>点検の種類を選ぶ</label><select onchange="adminType=this.value;renderAdminItems()" style="margin-bottom:10px">${master.types.map(t => `<option value="${esc(t.id)}" ${t.id === adminType ? "selected" : ""}>${esc(t.name)}${t.active === false ? "（使っていない）" : ""}</option>`).join("")}</select>`;
+  drawSheet("adminBody", "品目",
+    "エクセルと同じように、マスを押して直接書き換えます。終わったら「まとめて保存」。<br>・定数：数字だけ（「数枚」「適量」などは補足へ）<br>・方法：数＝個数を確認／確認＝OKか異常か／番号＝バックボード番号などを記入／枚数＝枚数を記入<br>・期限：使用期限を管理する品目にチェック<br>・使う：外すと点検に出なくなります（記録は残ります）",
+    [{ key: "order", label: "並び順", type: "num", width: 56 }, { key: "section", label: "区分（置き場所）", width: 150 }, { key: "name", label: "品名", width: 200 },
+     { key: "qty", label: "定数", type: "num", width: 56 }, { key: "method", label: "方法", type: "select", options: ["数", "確認", "番号", "枚数"], width: 80 },
+     { key: "note", label: "補足", width: 160 }, { key: "hasExpiry", label: "期限", type: "check" }, { key: "active", label: "使う", type: "check" }],
+    items.map(i => ({ id: i.id, order: i.order, section: i.section, name: i.name, qty: i.qty, method: i.method, note: i.note, hasExpiry: i.hasExpiry, active: i.active !== false })),
+    async rows => {
+      await callApi("save_items", { list: rows.map(r => ({ id: r.id || "", typeId: adminType, order: r.order, section: String(r.section).trim(), name: String(r.name).trim(), qty: String(r.qty === undefined || r.qty === null ? "" : r.qty).trim(), method: r.method, note: r.note, hasExpiry: !!r.hasExpiry, active: r.active !== false })) });
+      await refreshMaster(); renderAdminItems();
+    },
+    () => {
+      const last = items[items.length - 1] || {};
+      return { id: "", order: "", section: last.section || "", name: "", qty: "", method: "数", note: "", hasExpiry: false, active: true };
+    }, sel);
 }
 
+// ---------- 利用者（表で編集・利用申請の承認） ----------
+let users = [];
 async function loadUsers() {
   document.getElementById("adminBody").innerHTML = '<div class="card muted">読み込み中…</div>';
   try { users = (await callApi("fetch_users", {})).rows; } catch (e) { showError(e); return; }
-  document.getElementById("adminBody").innerHTML = `<div class="card"><h2>利用者</h2>
-    <table><tr><th>氏名</th><th>メール</th><th>役割</th><th>状態</th></tr>${users.map((u, k) => `<tr onclick="editUser(${k})" style="cursor:pointer"><td>${esc(u.name)}</td><td>${esc(u.email)}</td><td>${esc(u.role)}</td><td>${u.active ? "有効" : "停止"}</td></tr>`).join("")}</table>
-    <div style="margin-top:10px"><button class="primary" onclick="editUser(-1)">＋ 利用者を追加</button></div><div id="userEditor"></div></div>`;
+  const pending = users.filter(u => u.status === "申請中");
+  const pendingHtml = pending.length ? `<div class="msg info"><b>利用申請が ${pending.length} 件あります</b>${pending.map(u => `
+    <div class="row" style="margin-top:8px"><span style="flex:3">${esc(u.name)}（${esc(u.job || "職種なし")}）<br><span class="muted">${esc(u.email)}／${esc(u.registered)}申請</span></span>
+    <button class="primary" style="flex:1" onclick="decideUser('${esc(u.email)}','有効')">承認</button><button style="flex:1" onclick="decideUser('${esc(u.email)}','停止')">却下</button></div>`).join("")}</div>` : "";
+  drawSheet("adminBody", "利用者",
+    "マスを押して直接書き換え、最後に「まとめて保存」。<br>・新しい人は「＋ 行を追加」で、メールと初期パスワード（8文字以上）を入れます<br>・パスワードを忘れた人は「新しいパスワード」欄に入れて保存すると再設定できます<br>・状態を「停止」にするとログインできなくなります",
+    [{ key: "name", label: "氏名", width: 130 }, { key: "email", label: "メールアドレス", width: 200, readonly: true }, { key: "job", label: "職種", width: 100 },
+     { key: "role", label: "役割", type: "select", options: ["看護師", "管理者"], width: 90 }, { key: "status", label: "状態", type: "select", options: ["有効", "停止", "申請中"], width: 90 },
+     { key: "password", label: "新しいパスワード", width: 140, placeholder: "変えるときだけ" }],
+    users.map(u => ({ name: u.name, email: u.email, job: u.job, role: u.role === "管理者" ? "管理者" : "看護師", status: u.status, password: "" })),
+    async rows => { await callApi("save_users", { list: rows.map(r => ({ email: String(r.email).trim(), name: String(r.name).trim(), job: r.job, role: r.role, status: r.status, password: r.password })) }); loadUsers(); },
+    () => ({ name: "", email: "", job: "看護師", role: "看護師", status: "有効", password: "" }), pendingHtml);
 }
-function editUser(k) {
-  const u = k >= 0 ? users[k] : { email: "", name: "", role: "看護師", active: true };
-  document.getElementById("userEditor").innerHTML = `<div class="card" style="margin-top:10px">
-    <label>氏名</label><input id="ue-name" value="${esc(u.name)}">
-    <label>メールアドレス</label><input id="ue-email" type="email" value="${esc(u.email)}" ${k >= 0 ? "readonly" : ""}>
-    <label>役割</label><select id="ue-role"><option ${u.role === "看護師" ? "selected" : ""}>看護師</option><option ${u.role === "管理者" ? "selected" : ""}>管理者</option></select>
-    <label>${k >= 0 ? "パスワードを再設定するときだけ入力" : "初期パスワード（8文字以上）"}</label><input id="ue-pass" type="text" autocomplete="off">
-    <label style="margin-top:10px"><input type="checkbox" id="ue-active" ${u.active ? "checked" : ""} style="width:24px;min-height:24px"> 有効（外すとログインできなくなります）</label>
-    <div style="margin-top:10px"><button class="primary" onclick="saveUser()">保存</button></div></div>`;
-}
-async function saveUser() {
+async function decideUser(email, status) {
+  const u = users.find(x => x.email === email);
   try {
-    await callApi("save_user", { email: document.getElementById("ue-email").value.trim(), name: document.getElementById("ue-name").value.trim(),
-      role: document.getElementById("ue-role").value, password: document.getElementById("ue-pass").value, active: document.getElementById("ue-active").checked });
-    msg("利用者を保存しました", "ok"); loadUsers();
+    await callApi("save_users", { list: [{ email: email, name: u.name, job: u.job, role: "看護師", status: status }] });
+    msg(status === "有効" ? `${u.name} さんを承認しました` : `${u.name} さんの申請を却下しました`, "ok");
+    loadUsers();
   } catch (e) { showError(e); }
 }
 

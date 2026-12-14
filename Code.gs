@@ -5,11 +5,11 @@
 // ・列は必ず1行目の見出し名で探す（固定の列番号は使わない）
 // ・秘密情報（署名鍵・返却受付キー）は Script Properties にだけ置く
 // =====================================================================
-const GAS_VERSION = "s1.1"; // s1.1(2026-12-14): 点検種別・定期予定を管理画面から編集、記録方式（済チェック）追加 / s1.0(2026-12-11): 初版
+const GAS_VERSION = "s1.2"; // s1.2(2026-12-14): 利用申請と承認、品目・種別・利用者の一括保存（表で編集） / s1.1(2026-12-14): 点検種別・定期予定を管理画面から編集、記録方式（済チェック）追加 / s1.0(2026-12-11): 初版
 
 // ---------- シート定義（見出しの並び）。新しい列は末尾に足す ----------
 const SHEETS = {
-  users:    { name: "マスタ_ユーザー",   head: ["メールアドレス", "氏名", "役割", "パスワードハッシュ", "パスワードソルト", "有効", "登録日"] },
+  users:    { name: "マスタ_ユーザー",   head: ["メールアドレス", "氏名", "役割", "パスワードハッシュ", "パスワードソルト", "有効", "登録日", "職種"] },
   types:    { name: "マスタ_点検種別",   head: ["種別ID", "名称", "頻度", "並び順", "説明", "有効", "記録方式"] },
   items:    { name: "マスタ_品目",       head: ["品目ID", "種別ID", "区分", "品名", "補足", "定数", "点検方法", "期限管理", "使用期限", "期限更新日", "期限更新者", "並び順", "有効"] },
   schedule: { name: "マスタ_定期予定",   head: ["予定名", "ルール", "説明", "有効"] },
@@ -235,6 +235,7 @@ function doPost(e) {
     if (action === "bootstrap_status") return ok({ needsAdmin: readTable("users").rows.length === 0 });
     if (action === "bootstrap_admin") return bootstrapAdmin(req);
     if (action === "login") return login(req);
+    if (action === "request_access") return requestAccess(req);
     if (action === "return_check") return ok({ valid: checkReturnKey(req.k), parts: RETURN_PARTS });
     if (action === "qr_return") return qrReturn(req);
 
@@ -257,9 +258,12 @@ function doPost(e) {
     if (!user.isAdmin) return ng("管理者のみの操作です", "forbidden");
     switch (action) {
       case "fetch_users": return fetchUsers();
-      case "save_user": return saveUser(req, user);
-      case "save_item": return saveItem(req, user);
-      case "save_type": return saveType(req, user);
+      case "save_user": return saveUsers({ list: [req] }, user);
+      case "save_users": return saveUsers(req, user);
+      case "save_item": return saveItems({ list: [req.item || {}] }, user);
+      case "save_items": return saveItems(req, user);
+      case "save_type": return saveTypes({ list: [req.type || {}] }, user);
+      case "save_types": return saveTypes(req, user);
       case "save_schedules": return saveSchedules(req, user);
       case "fetch_expiry_log": return ok({ rows: plainRows(readTable("expiry").rows) });
       case "get_return_key": return ok({ k: props().getProperty("RETURN_KEY") });
@@ -305,9 +309,11 @@ function bootstrapAdmin(req) {
 function login(req) {
   const email = String(req.email || "").trim().toLowerCase();
   const u = readTable("users").rows.find(r => String(r["メールアドレス"]).trim().toLowerCase() === email);
-  if (!u || !isOn(u["有効"]) || hashPassword(String(req.password || ""), u["パスワードソルト"]) !== String(u["パスワードハッシュ"])) {
+  if (!u || hashPassword(String(req.password || ""), u["パスワードソルト"]) !== String(u["パスワードハッシュ"])) {
     return ng("メールアドレスまたはパスワードが違います", "login");
   }
+  if (String(u["有効"]).trim() === "申請中") return ng("利用申請は受け付け済みです。管理者が承認するまでお待ちください。", "pending");
+  if (!isOn(u["有効"])) return ng("このアカウントは停止されています。管理者に確認してください。", "login");
   const isAdmin = String(u["役割"]).trim() === "管理者";
   const token = signToken({ email: email, iat: Date.now(), exp: Date.now() + TOKEN_DAYS * 86400000 });
   writeLog(email, "ログイン", "");
@@ -327,36 +333,71 @@ function changePassword(req, user) {
   });
 }
 
+function userStatus(v) { return String(v).trim() === "申請中" ? "申請中" : isOn(v) ? "有効" : "停止"; }
 function fetchUsers() {
-  return ok({ rows: readTable("users").rows.map(r => ({ email: r["メールアドレス"], name: r["氏名"], role: r["役割"], active: isOn(r["有効"]) })) });
+  return ok({ rows: readTable("users").rows.map(r => ({ email: String(r["メールアドレス"]), name: String(r["氏名"]), role: String(r["役割"]), job: String(r["職種"] || ""),
+    status: userStatus(r["有効"]), registered: toYmd(r["登録日"]) })) });
 }
 
-// 利用者の追加・変更（パスワードを入れたときだけ再設定）
-function saveUser(req, admin) {
+// 利用申請（ログイン不要）。「申請中」で名簿に入り、管理者が承認すると使えるようになる
+function requestAccess(req) {
   const email = String(req.email || "").trim().toLowerCase();
   if (!/^[^@\s]+@[^@\s]+$/.test(email)) return ng("メールアドレスの形が正しくありません");
-  const role = req.role === "管理者" ? "管理者" : "看護師";
+  if (!String(req.name || "").trim()) return ng("氏名を入力してください");
+  if (!validPassword(req.password)) return ng("パスワードは8文字以上にしてください");
   return withLock(() => {
     const t = readTable("users");
-    const u = t.rows.find(r => String(r["メールアドレス"]).trim().toLowerCase() === email);
-    const data = { "氏名": safe(req.name, 50), "役割": role, "有効": req.active === false ? "" : "○" };
-    if (req.password) {
-      if (!validPassword(req.password)) return ng("パスワードは8文字以上にしてください");
-      const salt = Utilities.getUuid();
-      data["パスワードハッシュ"] = hashPassword(req.password, salt);
-      data["パスワードソルト"] = salt;
-    }
-    if (u) {
-      if (email === admin.email && (role !== "管理者" || req.active === false)) return ng("自分自身の管理者権限は外せません");
-      updateByHeader(t, u._row, data);
-    } else {
-      if (!req.password) return ng("新しい利用者には初期パスワードが必要です");
-      data["メールアドレス"] = safe(email);
-      data["登録日"] = todayYmd();
-      appendByHeader(t, data);
-    }
-    writeLog(admin.email, "利用者保存", email);
+    if (t.rows.some(r => String(r["メールアドレス"]).trim().toLowerCase() === email)) return ng("このメールアドレスは登録済みか、申請中です。管理者に確認してください。");
+    // いたずらで名簿が埋まらないよう、承認待ちは同時に30件まで
+    if (t.rows.filter(r => String(r["有効"]).trim() === "申請中").length >= 30) return ng("申請が混み合っています。管理者に直接連絡してください。");
+    const salt = Utilities.getUuid();
+    appendByHeader(t, { "メールアドレス": safe(email), "氏名": safe(req.name, 50), "役割": "看護師", "職種": safe(req.job, 30),
+      "パスワードハッシュ": hashPassword(req.password, salt), "パスワードソルト": salt, "有効": "申請中", "登録日": todayYmd() });
+    writeLog(email, "利用申請", String(req.name).slice(0, 50));
+    notifyAdmins("【資機材管理】利用申請が届きました", "氏名: " + req.name + "\n職種: " + (req.job || "") + "\nメール: " + email + "\n\nアプリの「管理」→「利用者」で承認してください。");
     return ok({});
+  });
+}
+
+// 利用者の追加・変更をまとめて保存（表で編集した行を一度に送る）。パスワードを入れた行だけ再設定
+// status：有効／停止／申請中（申請中の行を「有効」にすると承認）
+function saveUsers(req, admin) {
+  const list = Array.isArray(req.list) ? req.list : [];
+  if (!list.length) return ng("保存する行がありません");
+  for (let k = 0; k < list.length; k++) {
+    const x = list[k], n = (list.length > 1 ? (k + 1) + "行目：" : "");
+    if (!/^[^@\s]+@[^@\s]+$/.test(String(x.email || "").trim())) return ng(n + "メールアドレスの形が正しくありません");
+    if (x.password && !validPassword(x.password)) return ng(n + "パスワードは8文字以上にしてください");
+  }
+  return withLock(() => {
+    const t = readTable("users");
+    for (let k = 0; k < list.length; k++) {
+      const x = list[k], n = (list.length > 1 ? (k + 1) + "行目：" : "");
+      const email = String(x.email).trim().toLowerCase();
+      const role = x.role === "管理者" ? "管理者" : "看護師";
+      // 旧形式（active: true/false）も受け付ける
+      const status = x.status || (x.active === false ? "停止" : "有効");
+      const data = { "氏名": safe(x.name, 50), "役割": role, "有効": status === "有効" ? "○" : status === "申請中" ? "申請中" : "" };
+      if (x.job !== undefined) data["職種"] = safe(x.job, 30);
+      if (x.password) {
+        const salt = Utilities.getUuid();
+        data["パスワードハッシュ"] = hashPassword(x.password, salt);
+        data["パスワードソルト"] = salt;
+      }
+      const u = t.rows.find(r => String(r["メールアドレス"]).trim().toLowerCase() === email);
+      if (u) {
+        if (email === admin.email && (role !== "管理者" || status !== "有効")) return ng(n + "自分自身の管理者権限は外せません");
+        updateByHeader(t, u._row, data);
+      } else {
+        if (!x.password) return ng(n + "新しい利用者には初期パスワードが必要です");
+        data["メールアドレス"] = safe(email);
+        data["登録日"] = todayYmd();
+        appendByHeader(t, data);
+        t.rows.push(Object.assign({ _row: t.sheet.getLastRow() }, data));
+      }
+      writeLog(admin.email, "利用者保存", email + " " + status);
+    }
+    return ok({ saved: list.length });
   });
 }
 
@@ -369,11 +410,11 @@ function fetchMaster(user) {
     id: String(r["種別ID"]), name: String(r["名称"]), freq: String(r["頻度"]), order: Number(r["並び順"]) || 0, desc: String(r["説明"] || ""),
     mode: String(r["記録方式"] || "品目ごと") === "済チェック" ? "済チェック" : "品目ごと", active: isOn(r["有効"])
   })).sort((a, b) => a.order - b.order);
-  const items = readTable("items").rows.filter(r => isOn(r["有効"])).map(r => ({
+  const items = readTable("items").rows.map(r => ({
     id: String(r["品目ID"]), typeId: String(r["種別ID"]), section: String(r["区分"] || ""), name: String(r["品名"]),
     note: String(r["補足"] || ""), qty: r["定数"] === "" ? "" : Number(r["定数"]), method: String(r["点検方法"] || "確認"),
     hasExpiry: isOn(r["期限管理"]), expiry: toYmd(r["使用期限"]), expiryBy: String(r["期限更新者"] || ""),
-    order: Number(r["並び順"]) || 0
+    order: Number(r["並び順"]) || 0, active: isOn(r["有効"])
   })).sort((a, b) => a.order - b.order);
   const schedule = readTable("schedule").rows.map(r => ({
     name: String(r["予定名"]), rule: String(r["ルール"]), desc: String(r["説明"] || ""), active: isOn(r["有効"])
@@ -381,49 +422,60 @@ function fetchMaster(user) {
   return ok({ types: types, items: items, schedule: schedule, user: user, returnParts: RETURN_PARTS });
 }
 
-// 管理者：品目の追加・変更（品目IDがあれば更新、なければ新規）
-function saveItem(req, admin) {
-  const it = req.item || {};
-  if (!String(it.typeId || "").trim() || !String(it.name || "").trim()) return ng("種別と品名は必須です");
-  const qty = it.qty === "" || it.qty === null || it.qty === undefined ? "" : Number(it.qty);
-  if (qty !== "" && (!isFinite(qty) || qty < 0)) return ng("定数は0以上の数字で入力してください");
-  if (it.expiry && !isYmd(it.expiry)) return ng("使用期限の日付が正しくありません");
+// 管理者：品目の追加・変更をまとめて保存（品目IDがあれば更新、なければ新規）
+function saveItems(req, admin) {
+  const list = Array.isArray(req.list) ? req.list : [];
+  if (!list.length) return ng("保存する行がありません");
+  for (let k = 0; k < list.length; k++) {
+    const it = list[k], n = (list.length > 1 ? (k + 1) + "行目：" : "");
+    if (!String(it.typeId || "").trim() || !String(it.name || "").trim()) return ng(n + "種別と品名は必須です");
+    const qty = it.qty === "" || it.qty === null || it.qty === undefined ? "" : Number(it.qty);
+    if (qty !== "" && (!isFinite(qty) || qty < 0)) return ng(n + "定数は0以上の数字で入力してください（「数枚」などは補足へ）");
+  }
   return withLock(() => {
     const t = readTable("items");
-    const data = { "種別ID": safe(it.typeId, 30), "区分": safe(it.section, 100), "品名": safe(it.name, 200), "補足": safe(it.note, 300),
-      "定数": qty, "点検方法": ["数", "確認", "番号", "枚数"].indexOf(it.method) >= 0 ? it.method : "確認",
-      "期限管理": it.hasExpiry ? "○" : "", "並び順": Number(it.order) || 0, "有効": it.active === false ? "" : "○" };
-    const row = it.id ? t.rows.find(r => String(r["品目ID"]) === String(it.id)) : null;
-    if (row) {
-      updateByHeader(t, row._row, data);
-    } else {
-      const sameType = t.rows.filter(r => String(r["種別ID"]) === String(it.typeId)).length;
-      data["品目ID"] = safe(it.typeId + "-" + ("00" + (sameType + 1)).slice(-3) + "-" + Utilities.getUuid().slice(0, 4));
-      if (!data["並び順"]) data["並び順"] = sameType + 1;
-      appendByHeader(t, data);
-    }
-    writeLog(admin.email, "品目保存", (it.id || "新規") + " " + it.name);
-    return ok({});
+    list.forEach(it => {
+      const qty = it.qty === "" || it.qty === null || it.qty === undefined ? "" : Number(it.qty);
+      const data = { "種別ID": safe(it.typeId, 30), "区分": safe(it.section, 100), "品名": safe(it.name, 200), "補足": safe(it.note, 300),
+        "定数": qty, "点検方法": ["数", "確認", "番号", "枚数"].indexOf(it.method) >= 0 ? it.method : "確認",
+        "期限管理": it.hasExpiry ? "○" : "", "並び順": Number(it.order) || 0, "有効": it.active === false ? "" : "○" };
+      const row = it.id ? t.rows.find(r => String(r["品目ID"]) === String(it.id)) : null;
+      if (row) {
+        updateByHeader(t, row._row, data);
+      } else {
+        const sameType = t.rows.filter(r => String(r["種別ID"]) === String(it.typeId)).length;
+        data["品目ID"] = safe(it.typeId + "-" + ("00" + (sameType + 1)).slice(-3) + "-" + Utilities.getUuid().slice(0, 4));
+        if (!data["並び順"]) data["並び順"] = sameType + 1;
+        appendByHeader(t, data);
+        t.rows.push(Object.assign({ _row: t.sheet.getLastRow() }, data));
+      }
+      writeLog(admin.email, "品目保存", (it.id || "新規") + " " + it.name);
+    });
+    return ok({ saved: list.length });
   });
 }
 
-// 管理者：点検の種類の追加・変更（種別IDがあれば更新、なければ新規）
-function saveType(req, admin) {
-  const t = req.type || {};
-  if (!String(t.name || "").trim()) return ng("点検の名前を入力してください");
+// 管理者：点検の種類の追加・変更をまとめて保存（種別IDがあれば更新、なければ新規）
+function saveTypes(req, admin) {
+  const list = Array.isArray(req.list) ? req.list : [];
+  if (!list.length) return ng("保存する行がありません");
+  for (let k = 0; k < list.length; k++) if (!String(list[k].name || "").trim()) return ng((list.length > 1 ? (k + 1) + "行目：" : "") + "点検の名前を入力してください");
   return withLock(() => {
     const tb = readTable("types");
-    const data = { "名称": safe(t.name, 100), "頻度": safe(t.freq, 50), "並び順": Number(t.order) || 0, "説明": safe(t.desc, 300),
-      "記録方式": t.mode === "済チェック" ? "済チェック" : "品目ごと", "有効": t.active === false ? "" : "○" };
-    const row = t.id ? tb.rows.find(r => String(r["種別ID"]) === String(t.id)) : null;
-    if (row) updateByHeader(tb, row._row, data);
-    else {
-      data["種別ID"] = "t" + Utilities.formatDate(new Date(), TZ, "yyMMddHHmmss");
-      if (!data["並び順"]) data["並び順"] = tb.rows.length + 1;
-      appendByHeader(tb, data);
-    }
-    writeLog(admin.email, "点検種別保存", (t.id || "新規") + " " + t.name);
-    return ok({});
+    list.forEach((t, k) => {
+      const data = { "名称": safe(t.name, 100), "頻度": safe(t.freq, 50), "並び順": Number(t.order) || 0, "説明": safe(t.desc, 300),
+        "記録方式": t.mode === "済チェック" ? "済チェック" : "品目ごと", "有効": t.active === false ? "" : "○" };
+      const row = t.id ? tb.rows.find(r => String(r["種別ID"]) === String(t.id)) : null;
+      if (row) updateByHeader(tb, row._row, data);
+      else {
+        data["種別ID"] = "t" + Utilities.formatDate(new Date(), TZ, "yyMMddHHmmss") + k;
+        if (!data["並び順"]) data["並び順"] = tb.rows.length + 1;
+        appendByHeader(tb, data);
+        tb.rows.push(Object.assign({ _row: tb.sheet.getLastRow() }, data));
+      }
+      writeLog(admin.email, "点検種別保存", (t.id || "新規") + " " + t.name);
+    });
+    return ok({ saved: list.length });
   });
 }
 
