@@ -5,13 +5,13 @@
 // ・列は必ず1行目の見出し名で探す（固定の列番号は使わない）
 // ・秘密情報（署名鍵・返却受付キー）は Script Properties にだけ置く
 // =====================================================================
-const GAS_VERSION = "s1.2"; // s1.2(2026-12-14): 利用申請と承認、品目・種別・利用者の一括保存（表で編集） / s1.1(2026-12-14): 点検種別・定期予定を管理画面から編集、記録方式（済チェック）追加 / s1.0(2026-12-11): 初版
+const GAS_VERSION = "s1.3"; // s1.3(2026-12-14): 使用期限を品目ごとに複数登録（入庫で追加・使用で削除） / s1.2(2026-12-14): 利用申請と承認、品目・種別・利用者の一括保存（表で編集） / s1.1(2026-12-14): 点検種別・定期予定を管理画面から編集、記録方式（済チェック）追加 / s1.0(2026-12-11): 初版
 
 // ---------- シート定義（見出しの並び）。新しい列は末尾に足す ----------
 const SHEETS = {
   users:    { name: "マスタ_ユーザー",   head: ["メールアドレス", "氏名", "役割", "パスワードハッシュ", "パスワードソルト", "有効", "登録日", "職種"] },
   types:    { name: "マスタ_点検種別",   head: ["種別ID", "名称", "頻度", "並び順", "説明", "有効", "記録方式"] },
-  items:    { name: "マスタ_品目",       head: ["品目ID", "種別ID", "区分", "品名", "補足", "定数", "点検方法", "期限管理", "使用期限", "期限更新日", "期限更新者", "並び順", "有効"] },
+  items:    { name: "マスタ_品目",       head: ["品目ID", "種別ID", "区分", "品名", "補足", "定数", "点検方法", "期限管理", "使用期限", "期限更新日", "期限更新者", "並び順", "有効", "期限一覧"] },
   schedule: { name: "マスタ_定期予定",   head: ["予定名", "ルール", "説明", "有効"] },
   records:  { name: "DB_点検記録",       head: ["点検ID", "点検日", "種別ID", "種別名", "点検者", "開始時刻", "保存時刻", "所要秒", "総合判定", "異常件数", "異常項目", "期限切れ件数", "期限切れ見逃し件数", "期限間近件数", "備考", "詳細データ", "送信ID", "最終修正"] },
   expiry:   { name: "DB_期限更新",       head: ["日時", "品目ID", "種別ID", "品名", "旧期限", "新期限", "更新者", "理由"] },
@@ -413,7 +413,7 @@ function fetchMaster(user) {
   const items = readTable("items").rows.map(r => ({
     id: String(r["品目ID"]), typeId: String(r["種別ID"]), section: String(r["区分"] || ""), name: String(r["品名"]),
     note: String(r["補足"] || ""), qty: r["定数"] === "" ? "" : Number(r["定数"]), method: String(r["点検方法"] || "確認"),
-    hasExpiry: isOn(r["期限管理"]), expiry: toYmd(r["使用期限"]), expiryBy: String(r["期限更新者"] || ""),
+    hasExpiry: isOn(r["期限管理"]), expiry: toYmd(r["使用期限"]), expiries: expiryListOf_(r), expiryBy: String(r["期限更新者"] || ""),
     order: Number(r["並び順"]) || 0, active: isOn(r["有効"])
   })).sort((a, b) => a.order - b.order);
   const schedule = readTable("schedule").rows.map(r => ({
@@ -498,20 +498,52 @@ function saveSchedules(req, admin) {
 }
 
 // ---------------------------------------------------------------------
-// 使用期限の更新（品目ごとに「一番早い期限」を1つ持つ）
+// 使用期限（s1.3：品目ごとに期限の日付を複数持つ）
+//   「期限一覧」列：在庫それぞれの使用期限を yyyy-MM-dd のカンマ区切りで保存（同じ日付が2つあれば2個）
+//   「使用期限」列：その中で一番早い日付（点検・ホーム・研究集計は従来どおりこの列を見る）
 // ---------------------------------------------------------------------
+const MAX_EXPIRIES = 50;
+
+// 行から期限の一覧を取り出す（「期限一覧」が空の古い行は「使用期限」1つを一覧とみなす）
+function expiryListOf_(row) {
+  const raw = row["期限一覧"];
+  let list = [];
+  if (raw instanceof Date) list = [toYmd(raw)];
+  else if (String(raw || "").trim()) list = String(raw).split(/[,、\s]+/).map(toYmd);
+  else if (toYmd(row["使用期限"])) list = [toYmd(row["使用期限"])];
+  return list.filter(isYmd).sort();
+}
+
+// op：add＝在庫を1つ追加（入庫）／remove＝1つ消す（使用・廃棄）／set（または op なし）＝一覧を newDate 1つに置き換え（旧版の画面・未送信データ用）
 function updateExpiry(req, user) {
-  const newDate = String(req.newDate || "");
-  if (newDate && !isYmd(newDate)) return ng("使用期限の日付が正しくありません");
+  const op = String(req.op || "set");
+  const date = String(req.date || req.newDate || "");
+  if (["add", "remove", "set"].indexOf(op) < 0) return ng("期限の操作が正しくありません");
+  if ((op !== "set" || date) && !isYmd(date)) return ng("使用期限の日付が正しくありません");
   return withLock(() => {
     const t = readTable("items");
     const row = t.rows.find(r => String(r["品目ID"]) === String(req.itemId));
     if (!row) return ng("品目が見つかりません: " + req.itemId);
-    const old = toYmd(row["使用期限"]);
-    updateByHeader(t, row._row, { "使用期限": newDate, "期限更新日": todayYmd(), "期限更新者": safe(user.name, 50) });
+    const before = expiryListOf_(row);
+    let list = before.slice();
+    if (op === "add") {
+      if (list.length >= MAX_EXPIRIES) return ng("1つの品目に登録できる期限は" + MAX_EXPIRIES + "件までです");
+      list.push(date);
+    } else if (op === "remove") {
+      const k = list.indexOf(date);
+      if (k >= 0) list.splice(k, 1); // 既に消えている（二重送信など）ときは何もしない
+    } else {
+      list = date ? [date] : [];
+    }
+    list.sort();
+    const oldFirst = before[0] || "", newFirst = list[0] || "";
+    // 1つだけの日付が自動で日付型に変わらないよう、期限一覧の列は文字列書式にしてから書く
+    if (t.map["期限一覧"] !== undefined) t.sheet.getRange(row._row, t.map["期限一覧"] + 1).setNumberFormat("@").setValue(list.join(","));
+    updateByHeader(t, row._row, { "使用期限": newFirst, "期限更新日": todayYmd(), "期限更新者": safe(user.name, 50) });
+    const label = { add: "追加 ", remove: "削除 ", set: "変更 " }[op] + (date || "（なし）");
     appendByHeader(readTable("expiry"), { "日時": nowStr(), "品目ID": safe(row["品目ID"]), "種別ID": safe(row["種別ID"]), "品名": safe(row["品名"]),
-      "旧期限": old, "新期限": newDate, "更新者": safe(user.name, 50), "理由": safe(req.reason, 200) });
-    return ok({ itemId: row["品目ID"], expiry: newDate });
+      "旧期限": oldFirst, "新期限": newFirst, "更新者": safe(user.name, 50), "理由": safe(label + (req.reason ? "（" + req.reason + "）" : ""), 200) });
+    return ok({ itemId: row["品目ID"], expiry: newFirst, expiries: list });
   });
 }
 

@@ -139,7 +139,7 @@ th.today, td.today { background:var(--msginfo) !important; }
       <h2>📖 はじめての方へ</h2>
       <ol class="guide">
         <li><b>✅ 点検</b>：下の「点検」を押し、行う点検を選びます。品目ごとに「OK」か「不足・異常」を押し、最後に「点検を保存」。</li>
-        <li><b>⏳ 期限</b>：使用期限が切れた物・近い物の一覧です。交換したら「期限を変更」で新しい期限を入れます。</li>
+        <li><b>⏳ 期限</b>：使用期限が切れた物・近い物の一覧です。入庫したら「期限の登録・使用」で期限を追加し、使ったら消します。</li>
         <li><b>🔁 貸出</b>：バックボードなどを貸した・借りたときに記録し、戻ったら「返却を受けた」を押します。</li>
         <li><b>📋 履歴</b>：過去の点検結果を見たり、CSVで出したりできます。</li>
         <li>電波がなくても入力は消えません。<b>「未送信」</b>と出ていたら、電波が戻ったときに自動で送られます。</li>
@@ -182,7 +182,7 @@ th.today, td.today { background:var(--msginfo) !important; }
         <button id="ef-none" onclick="setExpFilter('none')">未登録</button>
         <button id="ef-all" onclick="setExpFilter('all')">すべて</button>
       </div>
-      <div class="hint">上のボタンで表示を切り替えます。品目ごとに「一番早い期限」を1つ記録します。交換したら「期限を変更」で新しい期限を入れてください。</div>
+      <div class="hint">上のボタンで表示を切り替えます。品目ごとに在庫それぞれの使用期限を登録します。入庫したら「期限の登録・使用」で日付を追加し、使ったり捨てたりしたらその日付を消してください。一覧には一番早い期限が表示されます。</div>
     </div>
     <div id="expList"></div>
   </section>
@@ -615,7 +615,7 @@ function renderGrid(items, sections) {
 function gridRow(i, days, today) {
   const r = inspState.res[i.id] || {};
   const qty = i.qty !== "" && i.qty !== null ? i.qty : esc(i.note || "");
-  const exp = i.hasExpiry ? `<div>${expiryBadge(i)}<button style="min-height:44px;font-size:13px;padding:2px 8px;margin-top:2px" onclick="editExpiryInline('${i.id}')">期限を変更</button></div><div id="expedit-${i.id}"></div>` : "";
+  const exp = i.hasExpiry ? `<div>${expiryBadge(i)}<button style="min-height:44px;font-size:13px;padding:2px 8px;margin-top:2px" onclick="editExpiryInline('${i.id}')">期限の登録・使用</button></div><div id="expedit-${i.id}"></div>` : "";
   const cells = days.map(d => {
     if (d !== today) return `<td class="past">${pastMark((weekRes[d] || {})[i.id])}</td>`;
     if (i.method === "番号" || i.method === "枚数") {
@@ -675,7 +675,7 @@ function itemRow(i) {
   const qty = i.qty !== "" && i.qty !== null ? `定数 ${i.qty}` : "";
   const extra = (i.method === "番号" || i.method === "枚数")
     ? `<input inputmode="${i.method === "枚数" ? "numeric" : "text"}" placeholder="${i.method === "番号" ? "番号（例 19、21）" : "枚数"}" value="${esc(r.value || "")}" oninput="setVal('${i.id}', this.value)">` : "";
-  const exp = i.hasExpiry ? `<div style="margin-top:4px">${expiryBadge(i)} <button style="min-height:44px;font-size:15px;padding:4px 12px" onclick="editExpiryInline('${i.id}')">期限を変更</button></div><div id="expedit-${i.id}"></div>` : "";
+  const exp = i.hasExpiry ? `<div style="margin-top:4px">${expiryBadge(i)} <button style="min-height:44px;font-size:15px;padding:4px 12px" onclick="editExpiryInline('${i.id}')">期限の登録・使用</button></div><div id="expedit-${i.id}"></div>` : "";
   return `<div class="item" id="it-${i.id}">
     <div class="name">${esc(i.name)} <span class="muted">${esc(qty)}</span></div>
     ${i.note ? `<div class="muted">${esc(i.note)}</div>` : ""}${exp}
@@ -762,35 +762,74 @@ function renderExpiry() {
   list.sort((a, b) => (a.expiry || "9999").localeCompare(b.expiry || "9999"));
   document.getElementById("expList").innerHTML = list.length ? `<div class="card">` + list.map(i => `
     <div class="item"><div class="name">${esc(i.name)}</div>
-      <div class="muted">${esc(tName(i.typeId))}／${esc(i.section)}${i.expiryBy ? "／更新：" + esc(i.expiryBy) : ""}</div>
-      <div>${expiryBadge(i)} <button style="min-height:44px;font-size:15px;padding:4px 12px" onclick="editExpiryInline('${i.id}')">期限を変更</button></div>
+      <div class="muted">${esc(tName(i.typeId))}／${esc(i.section)}${expiryList(i).length > 1 ? "／在庫の期限 " + expiryList(i).length + "件" : ""}${i.expiryBy ? "／更新：" + esc(i.expiryBy) : ""}</div>
+      <div>${expiryBadge(i)} <button style="min-height:44px;font-size:15px;padding:4px 12px" onclick="editExpiryInline('${i.id}')">期限の登録・使用</button></div>
       <div id="expedit-${i.id}"></div></div>`).join("") + `</div>` : '<div class="card muted">該当する品目はありません</div>';
+}
+
+// 期限の一覧（在庫それぞれの使用期限）。古いデータで一覧が無いときは一番早い期限1つとみなす
+function expiryList(i) {
+  if (Array.isArray(i.expiries)) return i.expiries.slice().sort();
+  return i.expiry ? [i.expiry] : [];
 }
 
 function editExpiryInline(id) {
   const box = document.getElementById("expedit-" + id);
   if (!box) return;
-  const i = master.items.find(x => x.id === id);
-  box.innerHTML = `<div class="row" style="margin-top:6px">
-    <input type="date" id="ed-${id}" value="${esc(i.expiry || "")}">
-    <select id="er-${id}"><option>交換した</option><option>新規登録</option><option>入力の訂正</option></select>
-    <button class="primary" onclick="saveExpiry('${id}')">保存</button></div>`;
+  // もう一度押したら閉じる
+  if (box.innerHTML) { box.innerHTML = ""; return; }
+  drawExpiryEditor(id);
 }
 
-async function saveExpiry(id) {
-  const newDate = document.getElementById("ed-" + id).value;
-  const reason = document.getElementById("er-" + id).value;
+// 期限の編集欄：登録済みの日付を早い順に並べ、使ったら「使った・捨てた」で消す。入庫したら日付を追加
+function drawExpiryEditor(id) {
+  const box = document.getElementById("expedit-" + id);
+  if (!box) return;
   const i = master.items.find(x => x.id === id);
-  const apply = () => {
-    i.expiry = newDate; i.expiryBy = currentUserInfo().name || "";
+  const today = localYmd();
+  const list = expiryList(i);
+  const rows = list.map((d, k) => {
+    const st = d < today ? "期限切れ" : (d <= addDaysYmd(today, 30) ? "期限間近" : "");
+    return `<div class="row" style="margin-top:6px;align-items:center">
+      <span style="min-width:9em;font-weight:bold">${esc(d)}</span>${st ? `<span class="badge ${st === "期限切れ" ? "b-exp" : "b-soon"}">${st}</span>` : ""}
+      <button style="min-height:44px;font-size:15px;padding:4px 12px" onclick="changeExpiry('${id}','remove','${esc(d)}')">使った・捨てた</button></div>`;
+  }).join("");
+  box.innerHTML = `<div style="margin-top:8px;padding:10px;border:1px solid var(--line);border-radius:8px">
+    <div class="muted">在庫の使用期限（早い順）。物を使ったり捨てたりしたら、その日付の「使った・捨てた」を押します。</div>
+    ${rows || '<div class="muted" style="margin-top:6px">まだ登録されていません</div>'}
+    <div class="row" style="margin-top:10px;align-items:center">
+      <input type="date" id="ed-${id}" aria-label="追加する使用期限">
+      <button class="primary" onclick="changeExpiry('${id}','add')">入庫した（期限を追加）</button></div>
+    <div class="muted" style="margin-top:4px">同じ期限の物を2つ入れたときは、同じ日付を2回追加します。</div></div>`;
+}
+
+async function changeExpiry(id, op, date) {
+  if (op === "add") {
+    date = document.getElementById("ed-" + id).value;
+    if (!date) { msg("追加する使用期限の日付を選んでください", "ng"); return; }
+  }
+  const i = master.items.find(x => x.id === id);
+  const reason = op === "add" ? "入庫" : "使用・廃棄";
+  const payload = { itemId: id, op: op, date: date, reason: reason };
+  // 画面上の一覧を先に書き換える（電波切れでも見た目と端末内のデータをそろえる）
+  const apply = (serverList) => {
+    let list = expiryList(i);
+    if (serverList) list = serverList.slice();
+    else if (op === "add") list.push(date);
+    else { const k = list.indexOf(date); if (k >= 0) list.splice(k, 1); }
+    list.sort();
+    i.expiries = list; i.expiry = list[0] || ""; i.expiryBy = currentUserInfo().name || "";
     localStorage.setItem("shizai_master", JSON.stringify(master));
     if (curView === "expiry") renderExpiry(); else rerenderItem(id);
+    const box = document.getElementById("expedit-" + id);
+    if (box) { box.innerHTML = ""; drawExpiryEditor(id); }
   };
   try {
-    await callApi("update_expiry", { itemId: id, newDate: newDate, reason: reason });
-    apply(); msg("期限を更新しました", "ok");
+    const res = await callApi("update_expiry", payload);
+    apply(res && Array.isArray(res.expiries) ? res.expiries : null);
+    msg(op === "add" ? "期限 " + date + " を追加しました" : "期限 " + date + " を消しました", "ok");
   } catch (e) {
-    if (isNetworkError(e)) { outboxPut("update_expiry", { itemId: id, newDate: newDate, reason: reason }); updateSyncBadge(); apply(); msg("端末に保存しました。電波が戻ったら自動で送信します。", "info"); }
+    if (isNetworkError(e)) { outboxPut("update_expiry", payload); updateSyncBadge(); apply(null); msg("端末に保存しました。電波が戻ったら自動で送信します。", "info"); }
     else showError(e);
   }
 }
