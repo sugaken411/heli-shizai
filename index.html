@@ -55,11 +55,27 @@ button.sel-ng { background:var(--ng); border-color:var(--ng); color:#fff; font-w
 .list-btn { display:flex; width:100%; justify-content:space-between; align-items:center; text-align:left; margin-bottom:8px; }
 table { width:100%; border-collapse:collapse; font-size:15px; }
 th, td { border-bottom:1px solid var(--line); padding:8px 6px; text-align:left; vertical-align:top; }
-.stick-save { position:sticky; bottom:70px; background:var(--bg); padding:10px 0; }
+.stick-save { position:sticky; bottom:70px; background:var(--bg); padding:10px 0; z-index:4; }
 /* 画面ごとの「ここで何をするか」 */
 .hint { background:var(--msginfo); border-left:5px solid var(--accent); border-radius:8px; padding:10px 12px; margin-bottom:12px; font-size:15px; }
 .big-done { width:100%; min-height:72px; font-size:20px; }
 ol.guide li { margin-bottom:8px; }
+/* 表の形（紙・エクセルと同じ並び：縦に品目、横に曜日） */
+.grid-wrap { overflow-x:auto; padding:0; }
+table.grid { border-collapse:separate; border-spacing:0; font-size:15px; }
+table.grid th, table.grid td { border-right:1px solid var(--line); border-bottom:1px solid var(--line); text-align:center; padding:4px; }
+table.grid .sticky { position:sticky; left:0; background:var(--card); text-align:left; min-width:130px; max-width:180px; z-index:1; }
+table.grid td.qty { min-width:48px; font-size:14px; }
+table.grid thead th { position:sticky; top:0; background:var(--bar); z-index:2; }
+table.grid thead th.sticky { z-index:3; }
+table.grid tr.sec td { background:var(--bar); font-weight:bold; color:var(--accent); }
+table.grid td.past { color:var(--sub); min-width:40px; font-size:18px; }
+button.cell { min-width:56px; min-height:52px; font-size:24px; font-weight:bold; padding:0; background:var(--input); border:2px solid var(--accent); }
+button.cell.st-ok { color:var(--ok); border-color:var(--ok); }
+button.cell.st-ng { color:#fff; background:var(--ng); border-color:var(--ng); }
+th.today, td.today { background:var(--msginfo) !important; }
+.g-ok { color:var(--ok); } .g-ng { color:var(--ng); font-weight:bold; }
+.layout-switch { display:flex; gap:8px; margin-top:8px; }
 </style>
 </head>
 <body>
@@ -131,6 +147,7 @@ ol.guide li { margin-bottom:8px; }
         <div class="row"><h2 id="inspTitle" style="flex:3"></h2><button onclick="closeInspect()">戻る</button></div>
         <div id="inspDesc" class="muted"></div>
         <div class="hint" id="inspHint"></div>
+        <div class="layout-switch" id="layoutSwitch"><button id="lay-grid" onclick="setLayout('grid')">📋 表で入力（紙と同じ）</button><button id="lay-card" onclick="setLayout('card')">📱 1つずつ入力</button></div>
         <label>点検日</label><input id="inspDate" type="date" onchange="reopenInspect()">
         <div class="muted" id="inspDraftNote"></div>
       </div>
@@ -505,7 +522,9 @@ function reopenInspect() {
   window.inspState = draft || { startedAt: Date.now(), res: {}, memo: "" };
   document.getElementById("inspDraftNote").textContent = draft ? "途中まで入力した内容を復元しました" : "";
   document.getElementById("inspMemo").value = inspState.memo || "";
+  weekRes = {};
   renderInspectItems();
+  loadWeek();
 }
 
 function saveDraft() {
@@ -514,12 +533,88 @@ function saveDraft() {
   updateLeft();
 }
 
+// ---------- 表の形（1週間分） ----------
+let weekRes = {};      // 日付 → { 品目ID: {status, value, note} }（その週の保存済み記録）
+function getLayout() { return localStorage.getItem("shizai_layout") || "grid"; }
+function setLayout(l) { localStorage.setItem("shizai_layout", l); renderInspectItems(); }
+function weekDates(ymd) {
+  const d = new Date(ymd + "T00:00:00");
+  const back = (d.getDay() + 6) % 7; // 月曜はじまり
+  d.setDate(d.getDate() - back);
+  const out = [];
+  for (let i = 0; i < 7; i++) { out.push(localYmd(d)); d.setDate(d.getDate() + 1); }
+  return out;
+}
+async function loadWeek() {
+  const days = weekDates(document.getElementById("inspDate").value);
+  weekRes = {};
+  try {
+    const r = await callApi("fetch_records", { from: days[0], to: days[6] });
+    r.rows.filter(x => x["種別ID"] === curType).sort((a, b) => String(a["保存時刻"]).localeCompare(String(b["保存時刻"]))).forEach(x => {
+      let list = [];
+      try { list = JSON.parse(x["詳細データ"] || "[]"); } catch (e) { list = []; }
+      const m = {};
+      list.forEach(it => { m[it.itemId] = it; });
+      weekRes[x["点検日"]] = m; // 同じ日に2回保存されていたら新しい方
+    });
+  } catch (e) { /* 電波なし：過去の欄は空のまま */ }
+  const today = document.getElementById("inspDate").value;
+  if (weekRes[today] && !document.getElementById("inspDraftNote").textContent) {
+    document.getElementById("inspDraftNote").textContent = "この日のこの点検は保存済みです（もう一度保存すると、新しい記録として追加されます）";
+  }
+  if (curType && getLayout() === "grid") renderInspectItems();
+}
+function pastMark(it) {
+  if (!it) return "";
+  if (it.status === "NG") return '<span class="g-ng">✕</span>';
+  if (it.value) return '<span class="g-ok">' + esc(it.value) + '</span>';
+  return '<span class="g-ok">✓</span>';
+}
+function renderGrid(items, sections) {
+  const today = document.getElementById("inspDate").value;
+  const days = weekDates(today);
+  const head = `<thead><tr><th class="sticky">品目</th><th>定数</th>${days.map(d => {
+    const w = "日月火水木金土"[new Date(d + "T00:00:00").getDay()];
+    return `<th class="${d === today ? "today" : ""}">${w}<br><span class="muted">${Number(d.slice(5, 7))}/${Number(d.slice(8))}</span></th>`;
+  }).join("")}</tr></thead>`;
+  const body = sections.map((sec, si) => {
+    const rows = items.filter(i => i.section === sec).map(i => gridRow(i, days, today)).join("");
+    return `<tr class="sec"><td class="sticky">${esc(sec || "項目")}<br><button style="min-height:44px;font-size:14px;margin-top:4px" onclick="allOk(${si})">この区分を全部 ✓</button></td><td colspan="8"></td></tr>${rows}`;
+  }).join("");
+  document.getElementById("inspItems").innerHTML = `<div class="card grid-wrap"><table class="grid">${head}<tbody>${body}</tbody></table></div>
+    <div class="card muted">今日の列（青い列）のマスを押すと「✓ → ✕ → 空欄」と変わります。✕のときは下に内容を書いてください。左側の過去の曜日は、保存済みの結果です。</div>`;
+}
+function gridRow(i, days, today) {
+  const r = inspState.res[i.id] || {};
+  const qty = i.qty !== "" && i.qty !== null ? i.qty : esc(i.note || "");
+  const exp = i.hasExpiry ? `<div>${expiryBadge(i)}<button style="min-height:44px;font-size:13px;padding:2px 8px;margin-top:2px" onclick="editExpiryInline('${i.id}')">期限を変更</button></div><div id="expedit-${i.id}"></div>` : "";
+  const cells = days.map(d => {
+    if (d !== today) return `<td class="past">${pastMark((weekRes[d] || {})[i.id])}</td>`;
+    if (i.method === "番号" || i.method === "枚数") {
+      return `<td class="today"><input style="min-width:90px" inputmode="${i.method === "枚数" ? "numeric" : "text"}" placeholder="${i.method === "番号" ? "番号" : "枚数"}" value="${esc(r.value || "")}" oninput="setVal('${i.id}', this.value, true)"></td>`;
+    }
+    const mark = r.status === "OK" ? "✓" : r.status === "NG" ? "✕" : "";
+    return `<td class="today"><button class="cell ${r.status === "OK" ? "st-ok" : r.status === "NG" ? "st-ng" : ""}" onclick="cycleStatus('${i.id}')" aria-label="${esc(i.name)}">${mark}</button></td>`;
+  }).join("");
+  const note = r.status === "NG" ? `<tr id="ng-${i.id}"><td class="sticky" colspan="9"><input placeholder="✕の内容（実数・状況など）" value="${esc(r.note || "")}" oninput="setNote('${i.id}', this.value)"></td></tr>` : "";
+  return `<tr id="it-${i.id}"><td class="sticky"><b>${esc(i.name)}</b>${i.note && qty !== esc(i.note) ? `<div class="muted">${esc(i.note)}</div>` : ""}${exp}</td><td class="qty">${qty}</td>${cells}</tr>${note}`;
+}
+function cycleStatus(id) {
+  const cur = (inspState.res[id] || {}).status || "";
+  const next = cur === "" ? "OK" : cur === "OK" ? "NG" : "";
+  inspState.res[id] = Object.assign(inspState.res[id] || {}, { status: next });
+  saveDraft();
+  renderInspectItems();
+  if (next === "NG") { const el = document.querySelector("#ng-" + id + " input"); if (el) el.focus(); }
+}
+
 function curTypeObj() { return master.types.find(t => t.id === curType) || {}; }
 // 済チェックの種類は品目を入力しない（紙で記録）
 function typeItems() { return curTypeObj().mode === "済チェック" ? [] : master.items.filter(i => i.typeId === curType); }
 
 function renderInspectItems() {
   const btn = document.getElementById("btnSave");
+  document.getElementById("layoutSwitch").classList.toggle("hidden", curTypeObj().mode === "済チェック");
   if (curTypeObj().mode === "済チェック") {
     document.getElementById("inspItems").innerHTML = "";
     btn.classList.add("big-done"); btn.textContent = "✅ 紙の点検表に記入しました（済にする）";
@@ -530,6 +625,15 @@ function renderInspectItems() {
   const items = typeItems();
   const sections = [];
   items.forEach(i => { if (sections.indexOf(i.section) < 0) sections.push(i.section); });
+  ["grid", "card"].forEach(l => document.getElementById("lay-" + l).classList.toggle("primary", l === getLayout()));
+  if (getLayout() === "grid") {
+    window.inspSections = sections;
+    const y = window.scrollY;
+    renderGrid(items, sections);
+    window.scrollTo(0, y);
+    updateLeft();
+    return;
+  }
   document.getElementById("inspItems").innerHTML = sections.map((sec, si) => {
     const rows = items.filter(i => i.section === sec).map(itemRow).join("");
     return `<div class="card"><div class="row"><h3 style="flex:3">${esc(sec || "項目")}</h3><button onclick="allOk(${si})">ここを全部OK</button></div>${rows}</div>`;
@@ -556,13 +660,18 @@ function itemRow(i) {
 }
 
 function rerenderItem(id) {
+  if (getLayout() === "grid" && curType && curTypeObj().mode !== "済チェック") { renderInspectItems(); return; }
   const i = master.items.find(x => x.id === id);
   const el = document.getElementById("it-" + id);
   if (i && el) el.outerHTML = itemRow(i);
 }
 function setStatus(id, s) { inspState.res[id] = Object.assign(inspState.res[id] || {}, { status: s }); saveDraft(); rerenderItem(id); }
 function setNote(id, v) { inspState.res[id] = Object.assign(inspState.res[id] || {}, { note: v }); saveDraft(); }
-function setVal(id, v) { inspState.res[id] = Object.assign(inspState.res[id] || {}, { value: v }); saveDraft(); }
+function setVal(id, v, autoOk) {
+  const add = { value: v };
+  if (autoOk) add.status = String(v).trim() ? "OK" : "";
+  inspState.res[id] = Object.assign(inspState.res[id] || {}, add); saveDraft();
+}
 function allOk(si) {
   const sec = inspSections[si];
   typeItems().filter(i => i.section === sec).forEach(i => {
