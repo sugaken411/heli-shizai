@@ -32,6 +32,7 @@ label { display:block; margin:10px 0 4px; color:var(--sub); font-size:15px; }
 .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
 .row > * { flex:1; }
 .muted { color:var(--sub); font-size:14px; }
+a { color:var(--accent); }
 .hidden { display:none !important; }
 .msg { padding:12px; border-radius:10px; margin:10px 0; }
 .msg.err { background:var(--msgerr); border:1px solid var(--ng); }
@@ -230,12 +231,14 @@ th.today, td.today { background:var(--msginfo) !important; }
   <section id="v-admin" class="hidden">
     <div class="card">
       <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px">
+        <button id="at-links" onclick="adminTab('links')">リンク集</button>
         <button id="at-types" onclick="adminTab('types')">点検の種類</button>
         <button id="at-items" onclick="adminTab('items')">品目</button>
         <button id="at-sched" onclick="adminTab('sched')">定期予定</button>
         <button id="at-users" onclick="adminTab('users')">利用者</button>
         <button id="at-qr" onclick="adminTab('qr')">返却QR</button>
         <button id="at-research" onclick="adminTab('research')">研究データ</button>
+        <button id="at-logs" onclick="adminTab('logs')">記録の確認</button>
       </div>
     </div>
     <div id="adminBody"></div>
@@ -933,17 +936,100 @@ function exportHistoryCsv() {
 // =====================================================================
 // 管理（管理者のみ）
 // =====================================================================
-let adminCur = "items";
+let adminCur = "links";
 let adminType = "";
 function adminTab(tab) {
   adminCur = tab;
-  ["types", "items", "sched", "users", "qr", "research"].forEach(t => document.getElementById("at-" + t).classList.toggle("primary", t === tab));
+  ["links", "types", "items", "sched", "users", "qr", "research", "logs"].forEach(t => document.getElementById("at-" + t).classList.toggle("primary", t === tab));
   if (tab === "types") renderAdminTypes();
   if (tab === "sched") renderAdminSched();
   if (tab === "items") renderAdminItems();
   if (tab === "users") loadUsers();
   if (tab === "qr") renderQr();
   if (tab === "research") renderResearch();
+  if (tab === "links") renderLinks();
+  if (tab === "logs") renderLogs();
+}
+
+// ---------- リンク集（管理者がアプリから全部の資料・データにたどり着けるように） ----------
+// スプレッドシートとGASのURLはサーバが返す（公開リポジトリに書かない）。Driveの資料などは「マスタ_リンク」に保存
+const REPO_URL = "https://github.com/sugaken411/heli-shizai";
+async function renderLinks() {
+  const box = document.getElementById("adminBody");
+  box.innerHTML = '<div class="card muted">読み込み中…</div>';
+  let info;
+  try { info = await callApi("fetch_admin_info", {}); } catch (e) { showError(e); box.innerHTML = ""; return; }
+  const appBase = location.href.replace(/[?#].*$/, "").replace(/[^/]*$/, "");
+  const fixed = [
+    { group: "データ・サーバ", name: "データのスプレッドシート（" + info.spreadsheetName + "）", url: info.spreadsheetUrl, desc: "見るだけにしてください。書き換えはアプリから行います（列や見出しを変えるとアプリが動かなくなります）" },
+    { group: "データ・サーバ", name: "サーバのプログラム（Google Apps Script）", url: info.scriptUrl, desc: "サーバの設定（Script Properties）とデプロイの確認用" },
+    { group: "プログラム", name: "GitHub（ソースコード）", url: REPO_URL, desc: "画面とサーバのプログラム。AIへの引き継ぎは CLAUDE.md / AGENTS.md" },
+    { group: "プログラム", name: "変更の一覧（GitHub のプルリクエスト）", url: REPO_URL + "/pulls?q=is%3Apr", desc: "これまでの修正と、確認待ちの修正" },
+    { group: "プログラム", name: "このアプリ（GitHub Pages）", url: appBase, desc: "看護師に案内するURL" }
+  ];
+  const mine = info.links.filter(l => l.active !== false && l.url);
+  const all = fixed.concat(mine);
+  const groups = [];
+  all.forEach(l => { const g = l.group || "その他"; if (groups.indexOf(g) < 0) groups.push(g); });
+  box.innerHTML = `<div class="card"><h2>リンク集</h2>
+    <div class="hint">このアプリに関わるデータ・資料・プログラムの入口です。管理者だけに表示されます。</div>
+    ${groups.map(g => `<h3 style="margin:14px 0 6px">${esc(g)}</h3>` + all.filter(l => (l.group || "その他") === g).map(l => `
+      <div class="item"><a href="${esc(l.url)}" target="_blank" rel="noopener"><b>${esc(l.name)}</b></a>${l.desc ? `<div class="muted">${esc(l.desc)}</div>` : ""}</div>`).join("")).join("")}
+    <p class="muted" style="margin-top:12px">サーバ版 ${esc(info.gasVersion || "")}／画面版 ${esc(typeof APP_VERSION !== "undefined" ? APP_VERSION : "")}</p></div>
+    <div id="linkSheet"></div>`;
+  drawSheet("linkSheet", "リンクの追加・変更",
+    "Googleドライブの資料などを追加できます。マスを押して書き換え、最後に「まとめて保存」。<br>・URLは https:// で始まるもの<br>・分類が同じものはまとめて表示されます（例：資料、研究、運用）<br>・「表示」を外すとリンク集に出なくなります",
+    [{ key: "order", label: "並び順", type: "num", width: 56 }, { key: "group", label: "分類", width: 100 }, { key: "name", label: "名称", width: 200 },
+     { key: "url", label: "URL", width: 260 }, { key: "desc", label: "説明", width: 200 }, { key: "active", label: "表示", type: "check" }],
+    info.links.map(l => ({ id: l.id, order: l.order, group: l.group, name: l.name, url: l.url, desc: l.desc, active: l.active !== false })),
+    async rows => { await callApi("save_links", { list: rows.map(r => ({ id: r.id || "", order: r.order, group: String(r.group || "").trim(), name: String(r.name || "").trim(), url: String(r.url || "").trim(), desc: r.desc, active: r.active !== false })) }); renderLinks(); },
+    () => ({ id: "", order: "", group: "資料", name: "", url: "", desc: "", active: true }));
+}
+
+// ---------- 記録の確認（操作ログ・期限の更新・貸出）。貸出は入力ミスを直せる ----------
+const LOG_TABLES = { logs: "操作ログ（誰がいつ何をしたか）", expiry: "使用期限の更新記録", loans: "貸出・借用の記録（修正できます）" };
+let logTable = "logs", logRows = [], logHead = [];
+function renderLogs() {
+  const t = localYmd();
+  const from = new Date(Date.now() - 30 * 86400000);
+  const fromYmd = from.getFullYear() + "-" + String(from.getMonth() + 1).padStart(2, "0") + "-" + String(from.getDate()).padStart(2, "0");
+  document.getElementById("adminBody").innerHTML = `<div class="card"><h2>記録の確認</h2>
+    <div class="hint">スプレッドシートを開かなくても、ここで記録を確認できます。点検の記録は「履歴」画面と「研究データ」で見られます。</div>
+    <label>見る記録</label><select id="lgTable" onchange="logTable=this.value">${Object.keys(LOG_TABLES).map(k => `<option value="${k}" ${k === logTable ? "selected" : ""}>${esc(LOG_TABLES[k])}</option>`).join("")}</select>
+    <div class="row"><div><label>から</label><input id="lgFrom" type="date" value="${fromYmd}"></div><div><label>まで</label><input id="lgTo" type="date" value="${t}"></div></div>
+    <div class="row" style="margin-top:10px"><button class="primary" onclick="loadLogs()">表示</button><button onclick="exportLogsCsv()">CSV出力</button></div></div>
+    <div id="lgBody"></div>`;
+}
+async function loadLogs() {
+  logTable = document.getElementById("lgTable").value;
+  const box = document.getElementById("lgBody");
+  box.innerHTML = '<div class="card muted">読み込み中…</div>';
+  try {
+    const r = await callApi("fetch_table", { table: logTable, from: document.getElementById("lgFrom").value, to: document.getElementById("lgTo").value });
+    logRows = r.rows; logHead = r.head;
+  } catch (e) { showError(e); box.innerHTML = ""; return; }
+  if (logTable === "loans") { drawLoanSheet(); return; }
+  box.innerHTML = `<div class="card"><h2>${esc(LOG_TABLES[logTable])}（${logRows.length}件・新しい順）</h2>${logRows.length ? `<div class="grid-wrap"><table class="grid"><thead><tr>${logHead.map(h => `<th>${esc(h)}</th>`).join("")}</tr></thead>
+    <tbody>${logRows.map(x => `<tr>${logHead.map(h => `<td style="text-align:left">${esc(x[h])}</td>`).join("")}</tr>`).join("")}</tbody></table></div>` : '<p class="muted">この期間の記録はありません</p>'}</div>`;
+}
+function drawLoanSheet() {
+  drawSheet("lgBody", "貸出・借用の記録（" + logRows.length + "件・新しい順）",
+    "入力ミスはここで直して「まとめて保存」。<br>・間違って登録した記録は、区分を「取消」にすると貸出の画面に出なくなります（記録は残ります）<br>・返却日を空にすると「貸出中」に戻ります<br>・日付は 2026-12-16 の形で入れます",
+    [{ key: "id", label: "貸出ID", width: 120, readonly: true }, { key: "kind", label: "区分", type: "select", options: ["貸出", "借用", "取消"], width: 80 },
+     { key: "item", label: "物品", width: 150 }, { key: "no", label: "番号", width: 60 }, { key: "partner", label: "相手先", width: 140 },
+     { key: "date", label: "貸出日", width: 100 }, { key: "lender", label: "貸出者", width: 90, readonly: true }, { key: "returned", label: "返却日", width: 100 },
+     { key: "receiver", label: "返却受付者", width: 90 }, { key: "parts", label: "付属品確認", width: 140 }, { key: "route", label: "返却経路", width: 60, readonly: true }, { key: "memo", label: "備考", width: 160 }],
+    logRows.map(l => ({ id: l["貸出ID"], kind: l["区分"], item: l["物品"], no: l["番号"], partner: l["相手先"], date: l["貸出日"], lender: l["貸出者"],
+      returned: l["返却日"], receiver: l["返却受付者"], parts: l["付属品確認"], route: l["返却経路"], memo: l["備考"] })),
+    async rows => {
+      await callApi("save_loans", { list: rows.map(r => ({ id: r.id, kind: r.kind, item: r.item, no: r.no, partner: r.partner, date: String(r.date || "").trim(),
+        returned: String(r.returned || "").trim(), receiver: r.receiver, parts: r.parts, memo: r.memo })) });
+      loadLogs(); loadLoans().catch(() => {});
+    }, null);
+}
+function exportLogsCsv() {
+  if (!logRows.length) { msg("先に「表示」を押してください", "err"); return; }
+  downloadCsv(`${LOG_TABLES[logTable].replace(/（.*$/, "")}_${document.getElementById("lgFrom").value}_${document.getElementById("lgTo").value}.csv`, logHead, logRows.map(r => logHead.map(h => r[h])));
 }
 
 // ---------- 点検の種類 ----------
@@ -1110,8 +1196,15 @@ async function renderQr() {
       <p>このURLをQRコードにして、置き場所や貸出簿に貼ってください。読み込んだ人はログインなしで「返却の記録」だけができます。</p>
       <input readonly value="${esc(url)}" onclick="this.select()">
       <div class="row" style="margin-top:10px"><button onclick="navigator.clipboard.writeText('${esc(url)}').then(()=>msg('コピーしました','ok'))">URLをコピー</button><button onclick="window.open('${esc(url)}')">開いて確認</button></div>
-      <p class="muted">このURLを知っている人は返却を記録できます。外部に漏れたときは、管理者がサーバ設定の返却キー（RETURN_KEY）を変えると古いQRは使えなくなります。</p></div>`;
+      <p class="muted">このURLを知っている人は返却を記録できます。外部に漏れたときは、下のボタンでキーを変えると古いQRは使えなくなります（新しいQRを貼り直してください）。</p>
+      <button class="danger" onclick="rotateQr()">返却キーを変える（古いQRを無効にする）</button></div>`;
   } catch (e) { showError(e); }
+}
+
+async function rotateQr() {
+  if (!confirm("返却キーを変えると、今貼ってあるQRコードは使えなくなります。変えますか？")) return;
+  try { await callApi("rotate_return_key", {}); msg("返却キーを変えました。新しいURLでQRコードを作り直してください。", "ok"); renderQr(); }
+  catch (e) { showError(e); }
 }
 
 // 研究用の集計（点検にかかった時間、異常、期限切れ、見逃し）
