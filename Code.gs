@@ -5,7 +5,7 @@
 // ・列は必ず1行目の見出し名で探す（固定の列番号は使わない）
 // ・秘密情報（署名鍵・返却受付キー）は Script Properties にだけ置く
 // =====================================================================
-const GAS_VERSION = "s1.3"; // s1.3(2026-12-14): 使用期限を品目ごとに複数登録（入庫で追加・使用で削除） / s1.2(2026-12-14): 利用申請と承認、品目・種別・利用者の一括保存（表で編集） / s1.1(2026-12-14): 点検種別・定期予定を管理画面から編集、記録方式（済チェック）追加 / s1.0(2026-12-11): 初版
+const GAS_VERSION = "s1.4"; // s1.4(2026-12-16): 管理画面にリンク集・記録の確認と修正（操作ログ・期限更新・貸出）・返却キー変更 / s1.3(2026-12-14): 使用期限を品目ごとに複数登録（入庫で追加・使用で削除） / s1.2(2026-12-14): 利用申請と承認、品目・種別・利用者の一括保存（表で編集） / s1.1(2026-12-14): 点検種別・定期予定を管理画面から編集、記録方式（済チェック）追加 / s1.0(2026-12-11): 初版
 
 // ---------- シート定義（見出しの並び）。新しい列は末尾に足す ----------
 const SHEETS = {
@@ -16,7 +16,8 @@ const SHEETS = {
   records:  { name: "DB_点検記録",       head: ["点検ID", "点検日", "種別ID", "種別名", "点検者", "開始時刻", "保存時刻", "所要秒", "総合判定", "異常件数", "異常項目", "期限切れ件数", "期限切れ見逃し件数", "期限間近件数", "備考", "詳細データ", "送信ID", "最終修正"] },
   expiry:   { name: "DB_期限更新",       head: ["日時", "品目ID", "種別ID", "品名", "旧期限", "新期限", "更新者", "理由"] },
   loans:    { name: "DB_貸出",           head: ["貸出ID", "区分", "物品", "番号", "相手先", "貸出日", "貸出者", "返却日", "返却受付者", "付属品確認", "返却経路", "備考", "登録日時"] },
-  logs:     { name: "DB_操作ログ",       head: ["日時", "利用者", "操作", "内容"] }
+  logs:     { name: "DB_操作ログ",       head: ["日時", "利用者", "操作", "内容"] },
+  links:    { name: "マスタ_リンク",     head: ["リンクID", "名称", "URL", "分類", "説明", "並び順", "有効"] }
 };
 const RETURN_PARTS = ["バックボード本体", "ヘッドイモビ", "ベルト3本", "頸椎カラー"];
 const TOKEN_DAYS = 30;
@@ -48,8 +49,13 @@ function headerMap(headRow) {
 
 // シートを全部読み、見出し名をキーにしたオブジェクトの配列で返す（_rowは実シートの行番号）
 function readTable(key) {
-  const sh = getSs().getSheetByName(SHEETS[key].name);
-  if (!sh) throw new Error("シート「" + SHEETS[key].name + "」が見つかりません");
+  let sh = getSs().getSheetByName(SHEETS[key].name);
+  if (!sh) {
+    // 新しい版で増えたシートは、最初に使うときに作る（既存のシートは動かさない）
+    sh = getSs().insertSheet(SHEETS[key].name);
+    sh.getRange(1, 1, 1, SHEETS[key].head.length).setValues([SHEETS[key].head]).setFontWeight("bold");
+    sh.setFrozenRows(1);
+  }
   let values = sh.getDataRange().getValues();
   if (values.length === 0) return { sheet: sh, map: {}, rows: [] };
   // 新しい版で増えた列が無ければ、見出しを末尾に追加する（既存の列や値は動かさない）
@@ -267,6 +273,11 @@ function doPost(e) {
       case "save_schedules": return saveSchedules(req, user);
       case "fetch_expiry_log": return ok({ rows: plainRows(readTable("expiry").rows) });
       case "get_return_key": return ok({ k: props().getProperty("RETURN_KEY") });
+      case "rotate_return_key": return rotateReturnKey(user);
+      case "fetch_admin_info": return fetchAdminInfo();
+      case "save_links": return saveLinks(req, user);
+      case "fetch_table": return fetchTable(req);
+      case "save_loans": return saveLoans(req, user);
     }
     return ng("不明な操作です: " + action, "bad_request");
   } catch (err) {
@@ -622,7 +633,8 @@ function fetchRecords(req) {
 // 貸出・借用
 // ---------------------------------------------------------------------
 function fetchLoans() {
-  const rows = plainRows(readTable("loans").rows).map(r => { r["貸出日"] = toYmd(r["貸出日"]); r["返却日"] = toYmd(r["返却日"]); return r; });
+  // 管理者が「取消」にした記録は画面に出さない（記録はシートに残る）
+  const rows = plainRows(readTable("loans").rows).filter(r => String(r["区分"]) !== "取消").map(r => { r["貸出日"] = toYmd(r["貸出日"]); r["返却日"] = toYmd(r["返却日"]); return r; });
   return ok({ rows: rows.reverse() });
 }
 
@@ -691,5 +703,102 @@ function qrReturn(req) {
     if (missing.length) notifyAdmins("【資機材管理】バックボード返却で付属品が不足しています",
       "返却日: " + r.date + "\nバックボード番号: " + no + "\n受け取り: " + r.receiver + "\n" + partsText);
     return ok({ matched: matched, partsText: partsText });
+  });
+}
+
+// =====================================================================
+// 管理者の中心画面（s1.4）：リンク集・記録の確認と修正・返却キーの変更
+// スプレッドシートを直接開かなくても、アプリから全部できるようにする
+// =====================================================================
+
+// スプレッドシートとGASのURLはサーバが自分で調べて返す（公開リポジトリに書かないため）
+function fetchAdminInfo() {
+  const ss = getSs();
+  const links = readTable("links").rows.map(r => ({
+    id: String(r["リンクID"]), name: String(r["名称"] || ""), url: String(r["URL"] || ""), group: String(r["分類"] || ""),
+    desc: String(r["説明"] || ""), order: Number(r["並び順"]) || 0, active: isOn(r["有効"])
+  })).sort((a, b) => a.order - b.order);
+  return ok({
+    spreadsheetUrl: ss.getUrl(), spreadsheetName: ss.getName(),
+    scriptUrl: "https://script.google.com/home/projects/" + ScriptApp.getScriptId() + "/edit",
+    links: links
+  });
+}
+
+function validUrl(u) { return /^https:\/\/[^\s"'<>]+$/.test(String(u || "").trim()); }
+
+function saveLinks(req, admin) {
+  const list = Array.isArray(req.list) ? req.list : [];
+  if (!list.length) return ng("保存する行がありません");
+  for (let k = 0; k < list.length; k++) {
+    const x = list[k], n = (list.length > 1 ? (k + 1) + "行目：" : "");
+    if (!String(x.name || "").trim()) return ng(n + "名称を入れてください");
+    if (!validUrl(x.url)) return ng(n + "URLは https:// で始まる形で入れてください");
+  }
+  return withLock(() => {
+    const t = readTable("links");
+    list.forEach(x => {
+      const data = { "名称": safe(x.name, 100), "URL": safe(String(x.url).trim(), 1000), "分類": safe(x.group, 30), "説明": safe(x.desc, 300),
+        "並び順": Number(x.order) || 0, "有効": x.active === false ? "" : "○" };
+      const row = x.id ? t.rows.find(r => String(r["リンクID"]) === String(x.id)) : null;
+      if (row) updateByHeader(t, row._row, data);
+      else {
+        data["リンクID"] = "K" + Utilities.formatDate(new Date(), TZ, "yyyyMMddHHmmss") + Utilities.getUuid().slice(0, 4);
+        appendByHeader(t, data);
+      }
+      writeLog(admin.email, "リンク保存", String(x.name).slice(0, 50));
+    });
+    return ok({ saved: list.length });
+  });
+}
+
+// 記録の確認（読み取り専用）。パスワードの列は絶対に返さない
+const VIEWABLE = { logs: "日時", expiry: "日時", loans: "登録日時" };
+function fetchTable(req) {
+  const key = String(req.table || "");
+  if (!VIEWABLE[key]) return ng("見られない表です", "bad_request");
+  const from = isYmd(req.from) ? req.from : "0000-00-00", to = isYmd(req.to) ? req.to : "9999-99-99";
+  const dateCol = VIEWABLE[key];
+  const rows = plainRows(readTable(key).rows).filter(r => {
+    const d = String(r[dateCol] || "").slice(0, 10); return !d || (d >= from && d <= to);
+  }).map(r => {
+    if (key === "loans") { r["貸出日"] = toYmd(r["貸出日"]); r["返却日"] = toYmd(r["返却日"]); }
+    if (key === "expiry") { r["旧期限"] = toYmd(r["旧期限"]); r["新期限"] = toYmd(r["新期限"]); }
+    return r;
+  }).reverse().slice(0, 1000);
+  return ok({ head: SHEETS[key].head, rows: rows });
+}
+
+// 貸出記録の修正（入力ミスの訂正・取消）。貸出IDで行を探す
+function saveLoans(req, admin) {
+  const list = Array.isArray(req.list) ? req.list : [];
+  if (!list.length) return ng("保存する行がありません");
+  for (let k = 0; k < list.length; k++) {
+    const x = list[k], n = (list.length > 1 ? (k + 1) + "行目：" : "");
+    if (["貸出", "借用", "取消"].indexOf(x.kind) < 0) return ng(n + "区分は 貸出・借用・取消 のどれかです");
+    if (!isYmd(x.date)) return ng(n + "貸出日が正しくありません（例 2026-12-16）");
+    if (x.returned && !isYmd(x.returned)) return ng(n + "返却日が正しくありません（例 2026-12-16）。未返却なら空にします");
+  }
+  return withLock(() => {
+    const t = readTable("loans");
+    for (let k = 0; k < list.length; k++) {
+      const x = list[k];
+      const row = t.rows.find(r => String(r["貸出ID"]) === String(x.id));
+      if (!row) return ng("貸出記録が見つかりません: " + x.id);
+      updateByHeader(t, row._row, { "区分": x.kind, "物品": safe(x.item, 100), "番号": safe(x.no, 20), "相手先": safe(x.partner, 100),
+        "貸出日": x.date, "返却日": x.returned || "", "返却受付者": safe(x.receiver, 50), "付属品確認": safe(x.parts, 200), "備考": safe(x.memo, 300) });
+      writeLog(admin.email, "貸出修正", String(x.id) + " " + x.kind);
+    }
+    return ok({ saved: list.length });
+  });
+}
+
+// 返却QRのキーを新しくする（古いQRは使えなくなる）
+function rotateReturnKey(admin) {
+  return withLock(() => {
+    const k = Utilities.getUuid().replace(/-/g, "");
+    props().setProperty("RETURN_KEY", k);
+    writeLog(admin.email, "返却キー変更", "");
+    return ok({ k: k });
   });
 }

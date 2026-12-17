@@ -1,7 +1,7 @@
 // Service Worker：画面ファイルを端末に保存し、電波がなくてもアプリを開けるようにする。
 // 方針：まずネットから取りに行き（最新優先）、取れなければ保存済みのものを使う。電波があるときは毎回最新を取り直す。
 // サーバ（script.google.com）への通信はここでは扱わず、そのまま通す。
-const CACHE = "shizai-v1.4.0";
+const CACHE = "shizai-v1.5.0";
 const FILES = ["./", "./index.html", "./return.html", "./config.js", "./api.js", "./manifest.json", "./icon-180.png", "./icon-512.png"];
 
 self.addEventListener("install", e => {
