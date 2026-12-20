@@ -77,6 +77,13 @@ button.cell.st-ng { color:#fff; background:var(--ng); border-color:var(--ng); }
 th.today, td.today { background:var(--msginfo) !important; }
 .g-ok { color:var(--ok); } .g-ng { color:var(--ng); font-weight:bold; }
 .layout-switch { display:flex; gap:8px; margin-top:8px; }
+/* 日付の欄：iPhone で幅が縮んだり、はみ出して押せなくなるのを防ぐ */
+.row > div { min-width:0; }
+input[type="date"] { display:block; min-width:0; max-width:100%; text-align:left; }
+@supports (-webkit-touch-callout: none) {
+  input[type="date"] { -webkit-appearance:none; appearance:none; line-height:26px; }
+  input[type="date"]::-webkit-date-and-time-value { text-align:left; min-height:26px; }
+}
 </style>
 </head>
 <body>
@@ -219,9 +226,10 @@ th.today, td.today { background:var(--msginfo) !important; }
       <h2>点検の履歴</h2>
       <div class="hint">期間を選んで「表示」。各記録を押すと、品目ごとの結果が開きます。</div>
       <div class="row">
-        <div><label>から</label><input id="hsFrom" type="date"></div>
-        <div><label>まで</label><input id="hsTo" type="date"></div>
+        <div><label for="hsFrom">から</label><input id="hsFrom" type="date"></div>
+        <div><label for="hsTo">まで</label><input id="hsTo" type="date"></div>
       </div>
+      <div class="row" style="margin-top:8px"><button onclick="histRange(0)">今日</button><button onclick="histRange(6)">1週間</button><button onclick="histRange('month')">今月</button><button onclick="histRange('last')">先月</button></div>
       <div class="row" style="margin-top:10px"><button class="primary" onclick="loadHistory()">表示</button><button onclick="exportHistoryCsv()">CSV出力</button></div>
     </div>
     <div id="hsList"></div>
@@ -487,6 +495,7 @@ async function loadToday() {
     const r = await callApi("fetch_records", { from: t, to: t });
     todayRecords = r.rows;
     if (curView === "home") renderHome();
+    if (curView === "inspect" && !curType) renderInspectList();
   } catch (e) { if (!isNetworkError(e)) showError(e); }
 }
 function renderHome() {
@@ -551,6 +560,7 @@ function reopenInspect() {
   let draft = null;
   try { draft = JSON.parse(localStorage.getItem(draftKey()) || "null"); } catch (e) { draft = null; }
   window.inspState = draft || { startedAt: Date.now(), res: {}, memo: "" };
+  inspState.fromDraft = !!draft;
   document.getElementById("inspDraftNote").textContent = draft ? "途中まで入力した内容を復元しました" : "";
   document.getElementById("inspMemo").value = inspState.memo || "";
   weekRes = {};
@@ -566,6 +576,7 @@ function saveDraft() {
 
 // ---------- 表の形（1週間分） ----------
 let weekRes = {};      // 日付 → { 品目ID: {status, value, note} }（その週の保存済み記録）
+let weekMeta = {};     // 日付 → その日に最後に保存した記録（点検者・保存時刻・備考）
 function getLayout() { return localStorage.getItem("shizai_layout") || "card"; }
 function setLayout(l) { localStorage.setItem("shizai_layout", l); renderInspectItems(); }
 function weekDates(ymd) {
@@ -577,23 +588,40 @@ function weekDates(ymd) {
   return out;
 }
 async function loadWeek() {
-  const days = weekDates(document.getElementById("inspDate").value);
-  weekRes = {};
-  try {
-    const r = await callApi("fetch_records", { from: days[0], to: days[6] });
-    r.rows.filter(x => x["種別ID"] === curType).sort((a, b) => String(a["保存時刻"]).localeCompare(String(b["保存時刻"]))).forEach(x => {
-      let list = [];
-      try { list = JSON.parse(x["詳細データ"] || "[]"); } catch (e) { list = []; }
-      const m = {};
-      list.forEach(it => { m[it.itemId] = it; });
-      weekRes[x["点検日"]] = m; // 同じ日に2回保存されていたら新しい方
-    });
-  } catch (e) { /* 電波なし：過去の欄は空のまま */ }
-  const today = document.getElementById("inspDate").value;
-  if (weekRes[today] && !document.getElementById("inspDraftNote").textContent) {
-    document.getElementById("inspDraftNote").textContent = "この日のこの点検は保存済みです（もう一度保存すると、新しい記録として追加されます）";
-  }
-  if (curType && getLayout() === "grid") renderInspectItems();
+  const typeId = curType, today = document.getElementById("inspDate").value;
+  const days = weekDates(today);
+  weekRes = {}; weekMeta = {};
+  let rows = null;
+  try { rows = (await callApi("fetch_records", { from: days[0], to: days[6] })).rows; }
+  catch (e) { /* 電波なし：過去の欄は空のまま */ }
+  // 読み込み中に別の点検・別の日に切り替えていたら、何もしない
+  if (curType !== typeId || document.getElementById("inspDate").value !== today) return;
+  (rows || []).filter(x => x["種別ID"] === typeId).sort((a, b) => String(a["保存時刻"]).localeCompare(String(b["保存時刻"]))).forEach(x => {
+    let list = [];
+    try { list = JSON.parse(x["詳細データ"] || "[]"); } catch (e) { list = []; }
+    const m = {};
+    list.forEach(it => { m[it.itemId] = it; });
+    weekRes[x["点検日"]] = m; // 同じ日に2回保存されていたら新しい方
+    weekMeta[x["点検日"]] = x;
+  });
+  const saved = weekMeta[today];
+  if (saved) {
+    const who = saved["点検者"] ? saved["点検者"] + "さんが" : "";
+    const at = String(saved["保存時刻"] || "").slice(11, 16);
+    // 下書きがなく、まだ何も押していなければ、保存した内容を表示する（空欄に戻らないように）
+    const untouched = !inspState.fromDraft && !Object.keys(inspState.res).length;
+    if (untouched) {
+      const res = {};
+      Object.keys(weekRes[today]).forEach(id => { const it = weekRes[today][id]; res[id] = { status: it.status || "", value: it.value || "", note: it.note || "" }; });
+      inspState.res = res;
+      inspState.fromSaved = true;
+      if (!document.getElementById("inspMemo").value && saved["備考"]) document.getElementById("inspMemo").value = String(saved["備考"]).replace(/^'/, "");
+    }
+    if (!inspState.fromDraft) {
+      document.getElementById("inspDraftNote").textContent = `✅ この日のこの点検は ${who}保存済みです${at ? "（" + at + "）" : ""}。保存した内容を表示しています。直すときだけ変えて「直して保存」を押してください（新しい記録として追加されます）。`;
+    }
+    renderInspectItems();
+  } else if (curType && getLayout() === "grid") renderInspectItems();
 }
 function pastMark(it) {
   if (!it) return "";
@@ -652,7 +680,7 @@ function renderInspectItems() {
     document.getElementById("inspLeft").textContent = "";
     return;
   }
-  btn.classList.remove("big-done"); btn.textContent = "点検を保存";
+  btn.classList.remove("big-done"); btn.textContent = inspState.fromSaved ? "直して保存" : "点検を保存";
   const items = typeItems();
   const sections = [];
   items.forEach(i => { if (sections.indexOf(i.section) < 0) sections.push(i.section); });
@@ -717,6 +745,12 @@ function updateLeft() {
   document.getElementById("inspLeft").textContent = left ? `未入力 ${left} 項目` : "全項目入力済み";
 }
 
+// 保存した点検を、今日の記録にすぐ反映する（一覧・ホームの「済」が1回目の保存で出るように）
+function markDoneLocally(date, typeId) {
+  if (date !== localYmd()) return;
+  todayRecords = todayRecords.concat([{ "種別ID": typeId, "点検日": date, "点検者": currentUserInfo().name || "自分" }]);
+}
+
 async function saveInspect() {
   const items = typeItems();
   const left = items.filter(i => !(inspState.res[i.id] && inspState.res[i.id].status));
@@ -738,6 +772,7 @@ async function saveInspect() {
   try {
     const r = await callApi("submit_inspection", { payload: payload });
     localStorage.removeItem(draftKey());
+    markDoneLocally(date, curType);
     msg(r.duplicate ? "この点検は保存済みでした" : (r.expired ? `保存しました。期限切れの品目が ${r.expired} 件あります（期限タブで確認）` : "保存しました"), r.expired ? "err" : "ok");
     closeInspect(); loadToday();
   } catch (e) {
@@ -745,6 +780,7 @@ async function saveInspect() {
       // 電波切れ：端末に保存して、電波が戻ったら自動で送る
       outboxPut("submit_inspection", { payload: payload });
       localStorage.removeItem(draftKey());
+      markDoneLocally(date, curType);
       updateSyncBadge();
       msg("端末に保存しました。電波が戻ったら自動で送信します。", "info");
       closeInspect();
@@ -892,13 +928,24 @@ async function returnLoan(id) {
 // 履歴
 // =====================================================================
 function initHistory() {
-  if (!document.getElementById("hsFrom").value) {
-    const t = localYmd();
-    document.getElementById("hsFrom").value = t.slice(0, 8) + "01";
-    document.getElementById("hsTo").value = t;
-  }
+  if (!document.getElementById("hsFrom").value) histRange("month");
+  else loadHistory();
+}
+// 期間をワンタッチで入れて表示する（日付の入力が使いにくい端末でも検索できるように）
+function histRange(r) {
+  const t = localYmd();
+  let from = t, to = t;
+  if (r === "month") from = t.slice(0, 8) + "01";
+  else if (r === "last") { const d = new Date(t.slice(0, 8) + "01T00:00:00"); d.setDate(0); to = localYmd(d); from = to.slice(0, 8) + "01"; }
+  else from = addDaysYmd(t, -Number(r));
+  document.getElementById("hsFrom").value = from;
+  document.getElementById("hsTo").value = to;
+  loadHistory();
 }
 async function loadHistory() {
+  const f = document.getElementById("hsFrom").value, t = document.getElementById("hsTo").value;
+  if (!f || !t) { msg("期間を選んでください（「今月」などのボタンでも選べます）", "err"); return; }
+  if (f > t) { msg("「から」の日付が「まで」より後になっています", "err"); return; }
   try {
     const r = await callApi("fetch_records", { from: document.getElementById("hsFrom").value, to: document.getElementById("hsTo").value });
     historyRows = r.rows.sort((a, b) => String(b["保存時刻"]).localeCompare(String(a["保存時刻"])));
