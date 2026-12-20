@@ -62,7 +62,14 @@ function outboxPut(action, data) {
   localStorage.setItem(OUTBOX_KEY, JSON.stringify(list));
 }
 // 箱の中身を順番に送る。通信断なら止めて次の機会に回す。内部エラーは箱から外して知らせる
+// 同時に2回動くと同じ記録を2回送ってしまうので、送信中は次の呼び出しを待たせずに戻す
+let outboxBusy = false;
 async function outboxFlush(onError) {
+  if (outboxBusy) return { sent: 0, left: outboxList().length };
+  outboxBusy = true;
+  try { return await outboxFlushRun_(onError); } finally { outboxBusy = false; }
+}
+async function outboxFlushRun_(onError) {
   let list = outboxList();
   let sent = 0;
   while (list.length) {

@@ -214,7 +214,7 @@ input[type="date"] { display:block; min-width:0; max-width:100%; text-align:left
         <div><label>相手先（消防・病院など）</label><input id="lnPartner"></div>
       </div>
       <label>備考</label><input id="lnMemo">
-      <div style="margin-top:12px"><button class="primary" style="width:100%" onclick="saveLoan()">記録する</button></div>
+      <div style="margin-top:12px"><button id="btnLoan" class="primary" style="width:100%" onclick="saveLoan()">記録する</button></div>
     </div>
     <div class="card"><h2>貸出中・借用中</h2><div id="loanOpen"></div></div>
     <div class="card"><h2>返却済み（最近30件）</h2><div id="loanDone"></div></div>
@@ -270,6 +270,8 @@ input[type="date"] { display:block; min-width:0; max-width:100%; text-align:left
 // =====================================================================
 let master = null;        // 点検種別・品目・定期予定
 let todayRecords = [];    // 今日の点検記録（ホームの「済」表示用）
+let todayLoadedYmd = "";  // todayRecords を読み込んだ日（日付が変わったら読み直す）
+function todayDone(typeId) { const t = localYmd(); return todayRecords.filter(r => r["種別ID"] === typeId && r["点検日"] === t); }
 let loans = [];           // 貸出・借用の一覧
 let curType = null;       // 開いている点検の種別ID
 let expFilter = "exp";
@@ -432,10 +434,11 @@ async function refreshMaster() {
 async function flushOutbox() {
   const r = await outboxFlush((job, e) => msg("送信できなかった記録があります：" + e.message, "err"));
   updateSyncBadge();
-  if (r.sent) { msg(`端末に保存していた ${r.sent} 件を送信しました`, "ok"); loadToday(); }
+  if (r.sent) { msg(`端末に保存していた ${r.sent} 件を送信しました`, "ok"); loadToday(); if (curView === "loans") loadLoans(); }
 }
 window.addEventListener("online", flushOutbox);
-document.addEventListener("visibilitychange", () => { if (!document.hidden && localStorage.getItem("shizai_token")) flushOutbox(); });
+// 画面に戻ってきたとき：未送信を送り、今日の「済」を最新にする（他の人が点検したときや日付が変わったとき用）
+document.addEventListener("visibilitychange", () => { if (!document.hidden && localStorage.getItem("shizai_token")) { flushOutbox(); loadToday(); } });
 
 // =====================================================================
 // タブ移動
@@ -448,6 +451,7 @@ function go(view) {
 }
 function renderCurrent() {
   if (!master && curView !== "admin") { document.getElementById("homeTypes").innerHTML = '<p class="muted">読み込み中…</p>'; }
+  if ((curView === "home" || curView === "inspect") && master && todayLoadedYmd !== localYmd() && localStorage.getItem("shizai_token")) loadToday();
   if (curView === "home") renderHome();
   if (curView === "inspect" && !curType) renderInspectList();
   if (curView === "expiry") renderExpiry();
@@ -493,7 +497,10 @@ async function loadToday() {
   try {
     const t = localYmd();
     const r = await callApi("fetch_records", { from: t, to: t });
-    todayRecords = r.rows;
+    // 送信前（端末に保存中）の「済」は、サーバに届くまで残す
+    const pending = todayRecords.filter(x => x._local && x["点検日"] === t && !r.rows.some(y => y["種別ID"] === x["種別ID"]));
+    todayRecords = r.rows.concat(pending);
+    todayLoadedYmd = t;
     if (curView === "home") renderHome();
     if (curView === "inspect" && !curType) renderInspectList();
   } catch (e) { if (!isNetworkError(e)) showError(e); }
@@ -508,7 +515,7 @@ function renderHome() {
     ? hits.map(h => `<div class="msg info">🗓️ <b>${esc(h.name)}</b><br><span class="muted">${esc(h.desc)}</span></div>`).join("")
     : '<p class="muted">今日の定期予定はありません</p>';
   document.getElementById("homeTypes").innerHTML = activeTypes().map(ty => {
-    const done = todayRecords.filter(r => r["種別ID"] === ty.id);
+    const done = todayDone(ty.id);
     const mark = done.length ? `<span class="badge b-ok">済 ${esc(done[done.length - 1]["点検者"])}</span>` : (ty.freq === "毎日" ? '<span class="badge b-soon">未実施</span>' : `<span class="muted">${esc(ty.freq)}</span>`);
     return `<button class="list-btn" onclick="go('inspect');openInspect('${esc(ty.id)}')"><span>${esc(ty.name)}</span>${mark}</button>`;
   }).join("");
@@ -532,7 +539,7 @@ function renderInspectList() {
   document.getElementById("inspList").classList.remove("hidden");
   document.getElementById("inspForm").classList.add("hidden");
   document.getElementById("inspTypes").innerHTML = activeTypes().map(ty => {
-    const done = todayRecords.some(r => r["種別ID"] === ty.id);
+    const done = todayDone(ty.id).length > 0;
     return `<button class="list-btn" onclick="openInspect('${esc(ty.id)}')"><span>${esc(ty.name)}<br><span class="muted">${esc(ty.desc)}</span></span>${done ? '<span class="badge b-ok">今日 済</span>' : `<span class="muted">${esc(ty.freq)}</span>`}</button>`;
   }).join("");
 }
@@ -748,7 +755,7 @@ function updateLeft() {
 // 保存した点検を、今日の記録にすぐ反映する（一覧・ホームの「済」が1回目の保存で出るように）
 function markDoneLocally(date, typeId) {
   if (date !== localYmd()) return;
-  todayRecords = todayRecords.concat([{ "種別ID": typeId, "点検日": date, "点検者": currentUserInfo().name || "自分" }]);
+  todayRecords = todayRecords.concat([{ "種別ID": typeId, "点検日": date, "点検者": currentUserInfo().name || "自分", _local: true }]);
 }
 
 async function saveInspect() {
@@ -845,7 +852,7 @@ function drawExpiryEditor(id) {
 async function changeExpiry(id, op, date) {
   if (op === "add") {
     date = document.getElementById("ed-" + id).value;
-    if (!date) { msg("追加する使用期限の日付を選んでください", "ng"); return; }
+    if (!date) { msg("追加する使用期限の日付を選んでください", "err"); return; }
   }
   const i = master.items.find(x => x.id === id);
   const reason = op === "add" ? "入庫" : "使用・廃棄";
@@ -892,7 +899,7 @@ function renderLoans() {
     <div class="item"><div class="name">${esc(l["区分"])}：${esc(l["物品"])} ${l["番号"] ? "No." + esc(l["番号"]) : ""}</div>
       <div class="muted">${esc(l["相手先"])}／${esc(l["貸出日"])}〜／記録：${esc(l["貸出者"])}${l["備考"] ? "／" + esc(l["備考"]) : ""}</div>
       ${String(l["物品"]).indexOf("バックボード") >= 0 ? `<div class="row">${parts.map(p => `<label style="flex:none;margin:6px 10px 0 0"><input type="checkbox" class="rp-${l["貸出ID"]}" value="${esc(p)}" style="width:24px;min-height:24px"> ${esc(p)}</label>`).join("")}</div>` : ""}
-      <div class="row" style="margin-top:6px"><input type="date" id="rd-${l["貸出ID"]}" value="${localYmd()}"><button class="primary" onclick="returnLoan('${l["貸出ID"]}')">${l["区分"] === "借用" ? "返した" : "返却を受けた"}</button></div></div>`).join("") : '<p class="muted">なし</p>';
+      ${l._local ? '<div class="muted">送信待ち（電波が戻って送信されたら、返却を記録できます）</div>' : `<div class="row" style="margin-top:6px"><input type="date" id="rd-${l["貸出ID"]}" value="${localYmd()}"><button class="primary" onclick="returnLoan('${l["貸出ID"]}', this)">${l["区分"] === "借用" ? "返した" : "返却を受けた"}</button></div>`}</div>`).join("") : '<p class="muted">なし</p>';
   document.getElementById("loanDone").innerHTML = done.length ? `<table><tr><th>物品</th><th>相手先</th><th>期間</th><th>確認</th></tr>` + done.map(l =>
     `<tr><td>${esc(l["物品"])} ${l["番号"] ? "No." + esc(l["番号"]) : ""}</td><td>${esc(l["相手先"])}</td><td>${esc(l["貸出日"])}〜${esc(l["返却日"])}</td><td>${esc(l["返却受付者"])}<br>${esc(l["付属品確認"])}（${esc(l["返却経路"])}）</td></tr>`).join("") + `</table>` : '<p class="muted">なし</p>';
 }
@@ -902,16 +909,27 @@ async function saveLoan() {
     partner: document.getElementById("lnPartner").value.trim(), date: document.getElementById("lnDate").value, memo: document.getElementById("lnMemo").value.trim() };
   if (!loan.item) { msg("物品を入れてください", "err"); return; }
   if (!loan.partner) { msg("相手先を入れてください", "err"); return; }
+  const btn = document.getElementById("btnLoan");
+  if (btn.disabled) return;
+  btn.disabled = true; btn.textContent = "記録中…";
+  const clear = () => ["lnNo", "lnPartner", "lnMemo", "lnItemOther"].forEach(k => document.getElementById(k).value = "");
   try {
     await callApi("save_loan", { loan: loan });
-    ["lnNo", "lnPartner", "lnMemo", "lnItemOther"].forEach(k => document.getElementById(k).value = "");
+    clear();
     msg("記録しました", "ok"); loadLoans();
   } catch (e) {
-    if (isNetworkError(e)) { outboxPut("save_loan", { loan: loan }); updateSyncBadge(); msg("端末に保存しました。電波が戻ったら自動で送信します。", "info"); }
+    if (isNetworkError(e)) {
+      outboxPut("save_loan", { loan: loan }); updateSyncBadge(); clear();
+      // 送信前でも一覧に出す（返却の記録は、送信が済んでからできます）
+      loans = [{ "区分": loan.kind, "物品": loan.item, "番号": loan.no, "相手先": loan.partner, "貸出日": loan.date, "貸出者": (currentUserInfo().name || "") + "（送信待ち）", "備考": loan.memo, _local: true }].concat(loans);
+      renderLoans();
+      msg("端末に保存しました。電波が戻ったら自動で送信します。", "info");
+    }
     else showError(e);
-  }
+  } finally { btn.disabled = false; btn.textContent = "記録する"; }
 }
-async function returnLoan(id) {
+async function returnLoan(id, btn) {
+  if (btn) { if (btn.disabled) return; btn.disabled = true; }
   const boxes = Array.from(document.querySelectorAll(".rp-" + id));
   let partsText = "";
   if (boxes.length) {
@@ -921,7 +939,10 @@ async function returnLoan(id) {
   try {
     await callApi("return_loan", { loanId: id, date: document.getElementById("rd-" + id).value, parts: partsText });
     msg("返却を記録しました", "ok"); loadLoans();
-  } catch (e) { showError(isNetworkError(e) ? new Error("電波がないため返却を記録できませんでした。電波のある場所でもう一度押してください。") : e); }
+  } catch (e) {
+    if (btn) btn.disabled = false;
+    showError(isNetworkError(e) ? new Error("電波がないため返却を記録できませんでした。電波のある場所でもう一度押してください。") : e);
+  }
 }
 
 // =====================================================================
