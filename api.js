@@ -62,11 +62,16 @@ function outboxPut(action, data) {
   localStorage.setItem(OUTBOX_KEY, JSON.stringify(list));
 }
 // 箱の中身を順番に送る。通信断なら止めて次の機会に回す。内部エラーは箱から外して知らせる
-async function outboxFlush(onError) {
-  let list = outboxList();
+// 送っている間に箱へ足された分を消さないよう、1件ごとに箱を読み直す。同時に2回は動かさない
+let outboxRunning = null;
+function outboxFlush(onError) {
+  if (!outboxRunning) outboxRunning = outboxRun(onError).finally(() => { outboxRunning = null; });
+  return outboxRunning;
+}
+async function outboxRun(onError) {
   let sent = 0;
-  while (list.length) {
-    const job = list[0];
+  while (outboxList().length) {
+    const job = outboxList()[0];
     try {
       await callApi(job.action, job.data);
       sent++;
@@ -75,8 +80,7 @@ async function outboxFlush(onError) {
       if (e.code === "auth") break; // ログインし直した後に送る
       if (onError) onError(job, e);
     }
-    list.shift();
-    localStorage.setItem(OUTBOX_KEY, JSON.stringify(list));
+    localStorage.setItem(OUTBOX_KEY, JSON.stringify(outboxList().slice(1)));
   }
   return { sent: sent, left: outboxList().length };
 }

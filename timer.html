@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f172a">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-180.png">
+<title>点検時間タイマー</title>
+<style>
+/* 色は index.html とそろえる */
+:root { --bg:#0f172a; --card:#1e293b; --line:#334155; --text:#f8fafc; --sub:#cbd5e1; --accent:#38bdf8; --bar:#020617; --input:#0b1222; --btn:#334155; --warn:#f59e0b; --msgerr:#450a0a; --msginfo:#082f49; --msgwarn:#422006; }
+body.light { --bg:#ffffff; --card:#f1f5f9; --line:#94a3b8; --text:#0f172a; --sub:#334155; --accent:#0369a1; --bar:#e2e8f0; --input:#ffffff; --btn:#e2e8f0; --warn:#b45309; --msgerr:#fee2e2; --msginfo:#e0f2fe; --msgwarn:#fff1d6; }
+* { box-sizing:border-box; }
+body { margin:0; background:var(--bg); color:var(--text); font-family:-apple-system,"Hiragino Sans","Noto Sans JP",sans-serif; font-size:17px; line-height:1.5; padding-bottom:110px; }
+header { position:sticky; top:0; z-index:5; background:var(--bar); padding:10px 14px; padding-top:calc(10px + env(safe-area-inset-top)); display:flex; align-items:center; gap:10px; border-bottom:1px solid var(--line); }
+header h1 { font-size:18px; margin:0; flex:1; }
+#sync { font-size:13px; color:var(--sub); }
+main { padding:12px; max-width:600px; margin:0 auto; }
+h2 { font-size:16px; color:var(--accent); margin:18px 0 4px; }
+button, .btn { min-height:48px; padding:10px 16px; font-size:17px; font-family:inherit; border-radius:10px; border:1px solid var(--line); background:var(--btn); color:var(--text); cursor:pointer; }
+button.primary { background:#0369a1; border-color:#0369a1; color:#fff; font-weight:bold; }
+button.stop { background:#b91c1c; border-color:#b91c1c; color:#fff; font-weight:bold; }
+a { color:var(--accent); }
+label { display:block; margin:10px 0 4px; color:var(--sub); }
+input { width:100%; min-height:48px; font-size:17px; padding:10px; border-radius:10px; border:1px solid var(--line); background:var(--input); color:var(--text); }
+.muted { color:var(--sub); font-size:14px; }
+.hidden { display:none !important; }
+.msg { padding:12px; border-radius:10px; margin:0 0 12px; background:var(--msginfo); border:1px solid var(--accent); }
+.msg.err { background:var(--msgerr); border-color:#ef4444; }
+.now { border:2px solid var(--accent); border-radius:14px; padding:14px; text-align:center; background:var(--card); display:grid; gap:8px; }
+.now.paused { border-color:var(--warn); background:var(--msgwarn); }
+.big { font-size:52px; line-height:1.15; font-weight:bold; font-variant-numeric:tabular-nums; }
+.two { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+.li { display:flex; justify-content:space-between; align-items:center; gap:10px; min-height:62px; border-bottom:1px solid var(--line); }
+.li button { flex:none; min-width:84px; }
+.li .muted { display:block; }
+#toast { position:fixed; left:12px; right:12px; bottom:calc(12px + env(safe-area-inset-bottom)); max-width:576px; margin:0 auto; background:#020617; color:#fff; border:1px solid #64748b; border-radius:12px; padding:10px 14px; display:flex; justify-content:space-between; align-items:center; gap:10px; z-index:6; }
+#toast button { flex:none; background:none; color:#7dd3fc; border-color:#64748b; }
+.dlg { position:fixed; inset:0; z-index:10; background:#020617cc; display:flex; align-items:flex-end; justify-content:center; padding:12px; padding-bottom:calc(12px + env(safe-area-inset-bottom)); }
+.dlg > div { width:100%; max-width:560px; background:var(--card); border:1px solid var(--line); border-radius:14px; padding:16px; display:grid; gap:8px; }
+.dlg p { margin:0; }
+</style>
+</head>
+<body>
+<header><h1>⏱️ 点検時間タイマー</h1><span id="sync"></span></header>
+<main>
+  <div id="msg"></div>
+  <form id="login" class="hidden" onsubmit="doLogin(event)">
+    <p>資機材管理アプリと同じメールアドレスとパスワードでログインしてください。</p>
+    <label for="email">メールアドレス</label><input id="email" type="email" autocomplete="username" required>
+    <label for="pass">パスワード</label><input id="pass" type="password" autocomplete="current-password" required>
+    <button class="primary" style="width:100%;margin-top:14px">ログイン</button>
+  </form>
+  <div id="app"></div>
+</main>
+<div id="toast" class="hidden" role="status"></div>
+<div id="dlg"></div>
+<script src="config.js"></script>
+<script src="api.js"></script>
+<script>
+// =====================================================================
+// 紙の点検と補充の時間を、開始と終了のタップだけで測る
+// ・開始時刻を端末に保存し、終了時刻との差で計算する（画面を閉じても、電波がなくても測れる）
+// ・期限や点検結果はこのページに出さない（紙の期間の見落としの数に影響するため）
+// =====================================================================
+const $ = id => document.getElementById(id);
+const STATE_KEY = "shizai_timer", INFO_KEY = "shizai_timer_info";
+const DOUBLE_TAP_MS = 1500;
+let info = null;     // サーバから届いた種類の一覧と測定期間
+let state = null;    // { owner, ymd, done:{種別ID:{sec,state,n}}, cur:{id,t0,pausedMs,pausedAt,askAt} }
+let dialog = "";     // "" / "long" / "pick"
+let nextId = null;   // 終了のあとに続けて始める種類
+let undo = null, toastTimer = null, lastTap = 0;
+
+function readJson(k) { try { return JSON.parse(localStorage.getItem(k) || "null"); } catch (e) { return null; } }
+function message(text, kind) { $("msg").innerHTML = text ? `<div class="msg ${kind || ""}">${esc(text)}</div>` : ""; }
+function hm(ms) { const d = new Date(ms); return ("0" + d.getHours()).slice(-2) + ":" + ("0" + d.getMinutes()).slice(-2); }
+function clock(sec) {
+  const s = Math.max(0, Math.floor(sec)), h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), z = n => ("0" + n).slice(-2);
+  return (h ? h + ":" + z(m) : m) + ":" + z(s % 60);
+}
+
+// ---------- 測定期間と種類 ----------
+function phase() {
+  const s = info.settings, t = localYmd();
+  if (s.paperFrom && t >= s.paperFrom && t <= s.paperTo) return "紙";
+  if (s.appFrom && t >= s.appFrom && t <= s.appTo) return "アプリ";
+  return "";
+}
+function label(t) { return t.id === "fn" ? t.name.replace(/（.*$/, "") + "（運航開始前）" : t.name; }
+function isRefill(id) { return info.refills.some(r => r.id === id); }
+function nameOf(id) { const t = info.types.concat(info.refills).find(x => x.id === id); return t ? label(t) : id; }
+// 「終了して次へ」の相手：毎日の点検で、まだ測っていない次の種類
+function nextOf(id) {
+  const daily = info.types.filter(t => t.daily).map(t => t.id), i = daily.indexOf(id);
+  return i < 0 ? null : daily.slice(i + 1).find(x => !state.done[x]) || null;
+}
+
+// ---------- 端末への保存 ----------
+function loadState() {
+  const s = readJson(STATE_KEY), t = localYmd();
+  // 同じ端末を別の人が使うときは、前の人の測りかけを引き継がない
+  state = s && s.owner === info.name ? s : { owner: info.name, ymd: t, done: {}, cur: null };
+  if (state.ymd !== t) { state.ymd = t; state.done = {}; }
+}
+function saveState() { localStorage.setItem(STATE_KEY, JSON.stringify(state)); }
+
+// ---------- 測る ----------
+function elapsedMs() { const c = state.cur; return (c.pausedAt || Date.now()) - c.t0 - c.pausedMs; }
+function begin(id) { state.cur = { id: id, t0: Date.now(), pausedMs: 0, pausedAt: 0, askAt: 0 }; lastTap = Date.now(); }
+
+function startTimer(id) {
+  if (Date.now() - lastTap < DOUBLE_TAP_MS && state.cur) return;
+  if (state.cur) { if (state.cur.id !== id) finish(id); return; }
+  begin(id); saveState();
+  toast(nameOf(id) + "を開始しました", () => { state.cur = null; });
+  draw();
+}
+function finish(next) {
+  if (!state.cur || Date.now() - lastTap < DOUBLE_TAP_MS) return;
+  nextId = next || null;
+  if (needsAsk()) { dialog = "long"; draw(); return; }
+  complete("完了", state.cur.pausedAt || Date.now());
+}
+function needsAsk() {
+  const c = state.cur;
+  return !!c && !c.pausedAt && elapsedMs() > Math.max(info.settings.longMin * 60000, c.askAt || 0);
+}
+function complete(st, end) {
+  const c = state.cur, before = state.done[c.id], submitId = newSubmitId();
+  const known = st !== "時間不明";
+  outboxPut("submit_timing", { timing: { typeId: c.id, startedAt: c.t0, finishedAt: known ? end : 0, pausedMs: known ? c.pausedMs : 0, state: st, clientSubmitId: submitId } });
+  const sec = known ? (end - c.t0 - c.pausedMs) / 1000 : 0;
+  state.done[c.id] = { sec: (before ? before.sec : 0) + sec, n: (before ? before.n : 0) + 1, state: st };
+  state.cur = null; dialog = "";
+  if (nextId) begin(nextId);
+  nextId = null;
+  saveState();
+  toast(nameOf(c.id) + "を記録しました", () => {
+    // 送信の順番は箱の順なので、記録のあとに取消が届く
+    outboxPut("cancel_timing", { clientSubmitId: submitId });
+    state.cur = c;
+    if (before) state.done[c.id] = before; else delete state.done[c.id];
+    flush();
+  });
+  draw(); flush();
+}
+function pause() { state.cur.pausedAt = Date.now(); saveState(); hideToast(); draw(); }
+function resume() {
+  const c = state.cur;
+  c.pausedMs += Date.now() - c.pausedAt; c.pausedAt = 0;
+  saveState(); draw();
+}
+function stillGoing() { state.cur.askAt = elapsedMs() + info.settings.longMin * 60000; saveState(); dialog = ""; nextId = null; draw(); }
+function pickEnd() { dialog = "pick"; draw(); }
+function savePicked() {
+  const v = $("endTime").value.split(":"), c = state.cur;
+  if (v.length < 2) return;
+  const d = new Date(c.t0); d.setHours(Number(v[0]), Number(v[1]), 0, 0);
+  if (d.getTime() < c.t0) d.setDate(d.getDate() + 1); // 日付をまたいだとき
+  if (d.getTime() > Date.now() || d.getTime() - c.t0 <= c.pausedMs) { $("pickErr").textContent = `${hm(c.t0)}より後で、今より前の時刻を入れてください`; return; }
+  complete("あとから入力", d.getTime());
+}
+
+// ---------- お知らせ ----------
+function toast(text, undoFn) {
+  undo = undoFn; clearTimeout(toastTimer);
+  $("toast").innerHTML = `<span>${esc(text)}</span><button onclick="doUndo()">取り消す</button>`;
+  $("toast").classList.remove("hidden");
+  toastTimer = setTimeout(hideToast, 10000);
+}
+function hideToast() { undo = null; $("toast").classList.add("hidden"); }
+function doUndo() { const f = undo; hideToast(); if (f) { f(); lastTap = 0; saveState(); draw(); } }
+
+// ---------- 画面 ----------
+function row(t) {
+  const d = state.done[t.id], running = state.cur && state.cur.id === t.id, refill = isRefill(t.id);
+  const note = d ? (d.sec ? "済 " + clock(d.sec) : "済") + (refill && d.n > 1 ? `（${d.n}回の合計）` : "") + (d.state === "時間不明" ? "・時間は使いません" : "") : "";
+  const right = running ? '<span class="muted">測定中</span>' : `<button onclick="startTimer('${esc(t.id)}')" aria-label="${esc(label(t))}を${d ? "もう一度" : ""}開始">${d && !refill ? "もう一度" : "開始"}</button>`;
+  return `<div class="li"><span>${esc(label(t))}${note ? `<span class="muted">${note}</span>` : ""}</span>${right}</div>`;
+}
+function nowCard() {
+  const c = state.cur;
+  if (!c) return "";
+  const nx = nextOf(c.id);
+  return `<div class="now ${c.pausedAt ? "paused" : ""}"><b>${esc(nameOf(c.id))}</b><div class="big" id="elapsed">${clock(elapsedMs() / 1000)}</div>` + (c.pausedAt
+    ? `<div>${hm(c.pausedAt)}から中断中</div><button class="primary" onclick="resume()">再開する</button><button onclick="finish()">中断した所で終わりにする</button>`
+    : `<div class="muted">${hm(c.t0)} 開始</div>${nx ? `<button class="primary" onclick="finish('${esc(nx)}')">終了して次へ<br>${esc(nameOf(nx))}</button>` : ""}
+       <div class="two"><button class="stop" onclick="finish()">終了</button><button onclick="pause()">出動で中断</button></div>`) + "</div>";
+}
+function dialogHtml() {
+  if (dialog === "pick") return `<div class="dlg"><div role="dialog" aria-modal="true" aria-label="終わった時刻"><label for="endTime" style="margin:0">何時ごろ終わりましたか</label>
+    <input id="endTime" type="time" value="${hm(Math.min(state.cur.t0 + 15 * 60000, Date.now()))}"><p id="pickErr" role="alert"></p>
+    <button class="primary" onclick="savePicked()">この時刻で記録する</button><button onclick="complete('時間不明', 0)">わからない</button></div></div>`;
+  if (dialog === "long") return `<div class="dlg"><div role="dialog" aria-modal="true" aria-label="時間の確認"><b>${esc(nameOf(state.cur.id))}が${Math.floor(elapsedMs() / 60000)}分になっています</b>
+    <p>押し忘れや、途中の出動はありませんでしたか。</p><button onclick="complete('完了', Date.now())">今終わった</button><button onclick="pickEnd()">もっと前に終わっていた</button>
+    <button onclick="complete('時間不明', 0)">途中で出動した・わからない</button><button onclick="stillGoing()">まだ続けている</button></div></div>`;
+  return "";
+}
+function draw() {
+  if (!info) return;
+  const ph = phase(), daily = info.types.filter(t => t.daily), other = info.types.filter(t => !t.daily);
+  const intro = ph === "紙" ? "点検簿を開く直前に「開始」、最後の記入とサインが済んだら「終了」を押してください。"
+    : ph === "アプリ" ? "点検の時間は、アプリで点検すると自動で測ります。ここでは補充だけを測ってください。"
+    : "今は測定期間の外です。押した分は練習として扱い、集計には入りません。";
+  $("app").innerHTML = nowCard() + `<p class="muted">${intro}</p>` +
+    (ph === "アプリ" ? '<a href="index.html">点検の画面を開く</a>' : `<h2>始業点検</h2>${daily.map(row).join("")}${other.length ? `<h2>行う日だけ</h2>${other.map(row).join("")}` : ""}`) +
+    `<h2>補充</h2>${info.refills.map(row).join("")}<p class="muted">補充は、物品を取りに行く時から、戻し終えて記録が済むまでを測ります。</p>`;
+  $("dlg").innerHTML = dialogHtml();
+}
+function tick() { const el = $("elapsed"); if (el && state && state.cur) el.textContent = clock(elapsedMs() / 1000); }
+
+// ---------- 送信・ログイン・起動 ----------
+function badge() { const n = outboxList().length; $("sync").textContent = n ? `未送信 ${n}件` : ""; }
+async function flush() {
+  badge();
+  await outboxFlush((job, e) => message("送信できなかった記録があります：" + e.message, "err"));
+  badge();
+}
+async function doLogin(ev) {
+  ev.preventDefault();
+  try {
+    const r = await callApi("login", { email: $("email").value.trim(), password: $("pass").value });
+    localStorage.setItem("shizai_token", r.token);
+    localStorage.setItem("shizai_user", JSON.stringify({ name: r.name, isAdmin: r.isAdmin }));
+    $("pass").value = ""; message(""); start();
+  } catch (e) { message(isNetworkError(e) ? "電波がないためログインできません。電波のある場所でもう一度お試しください。" : e.message, "err"); }
+}
+function needLogin() { info = null; $("app").innerHTML = ""; $("dlg").innerHTML = ""; $("login").classList.remove("hidden"); }
+function open_() {
+  loadState(); saveState();
+  dialog = needsAsk() ? "long" : "";
+  draw();
+}
+async function start() {
+  if (!localStorage.getItem("shizai_token")) { needLogin(); return; }
+  $("login").classList.add("hidden");
+  // 電波がなくても前回の一覧で測れるようにする
+  const cached = readJson(INFO_KEY), me = readJson("shizai_user") || {};
+  if (cached && cached.name === me.name) { info = cached; open_(); }
+  else $("app").innerHTML = '<p class="muted">読み込み中…</p>';
+  try {
+    const r = await callApi("fetch_timer", {});
+    const first = !info;
+    info = { name: r.name, types: r.types, refills: r.refills, settings: r.settings };
+    localStorage.setItem(INFO_KEY, JSON.stringify(info));
+    if (first) open_(); else if (!dialog) draw();
+  } catch (e) {
+    if (e.code === "auth") { localStorage.removeItem("shizai_token"); needLogin(); message(e.message, "err"); return; }
+    if (!isNetworkError(e)) message(e.message, "err");
+    else if (!info) { $("app").innerHTML = ""; message("電波がないため読み込めません。電波のある場所で一度開いてください。", "err"); }
+  }
+  flush();
+}
+window.addEventListener("online", flush);
+document.addEventListener("visibilitychange", () => { if (!document.hidden && info) { if (!dialog) open_(); flush(); } });
+document.body.classList.toggle("light", localStorage.getItem("shizai_theme") === "light");
+setInterval(tick, 500);
+start();
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+</script>
+</body>
+</html>

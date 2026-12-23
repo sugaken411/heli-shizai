@@ -76,6 +76,8 @@ button.cell.st-ok { color:var(--ok); border-color:var(--ok); }
 button.cell.st-ng { color:#fff; background:var(--ng); border-color:var(--ng); }
 th.today, td.today { background:var(--msginfo) !important; }
 .g-ok { color:var(--ok); } .g-ng { color:var(--ng); font-weight:bold; }
+.dlg { position:fixed; inset:0; z-index:10; background:#020617cc; display:flex; align-items:flex-end; justify-content:center; padding:12px; padding-bottom:calc(12px + env(safe-area-inset-bottom)); }
+.dlg .card { width:100%; max-width:560px; margin:0; display:grid; gap:8px; } .dlg p { margin:0; }
 .layout-switch { display:flex; gap:8px; margin-top:8px; }
 </style>
 </head>
@@ -157,7 +159,7 @@ th.today, td.today { background:var(--msginfo) !important; }
 
   <!-- ===== 点検 ===== -->
   <section id="v-inspect" class="hidden">
-    <div id="inspList" class="card"><h2>点検を選ぶ</h2><div class="hint">これから行う点検を押してください。今日すでに済んでいるものには「済」が付きます。</div><div id="inspTypes"></div></div>
+    <div id="inspList" class="card"><h2>点検を選ぶ</h2><div class="hint">これから行う点検を押してください。今日すでに済んでいるものには「済」が付きます。</div><div id="inspTypes"></div><div id="inspTimer"></div></div>
     <div id="inspForm" class="hidden">
       <div class="card">
         <div class="row"><h2 id="inspTitle" style="flex:3"></h2><button onclick="closeInspect()">戻る</button></div>
@@ -168,8 +170,9 @@ th.today, td.today { background:var(--msginfo) !important; }
         <div class="muted" id="inspDraftNote"></div>
       </div>
       <div id="inspItems"></div>
-      <div class="card"><label>備考（申し送りなど）</label><textarea id="inspMemo" rows="3" oninput="saveDraft()"></textarea></div>
-      <div class="stick-save"><div id="inspLeft" class="muted" style="margin-bottom:6px"></div><button class="primary" style="width:100%" id="btnSave" onclick="saveInspect()">点検を保存</button></div>
+      <div class="card"><label>備考（申し送りなど）</label><textarea id="inspMemo" rows="3" oninput="saveDraft()"></textarea>
+        <label id="inspLateRow" class="row" style="min-height:48px"><input id="inspLate" type="checkbox" onchange="inspState.late=this.checked;saveDraft()" style="flex:none;width:28px;min-height:28px"><span>点検は先に済ませて、あとからまとめて入力した</span></label></div>
+      <div class="stick-save"><div id="inspPaused"></div><div class="row" style="margin-bottom:6px"><div id="inspLeft" class="muted"></div><button id="btnPause" style="flex:none" onclick="pauseInspect()">出動で中断</button></div><button class="primary" style="width:100%" id="btnSave" onclick="saveInspect()">点検を保存</button></div>
     </div>
   </section>
 
@@ -244,6 +247,13 @@ th.today, td.today { background:var(--msginfo) !important; }
     <div id="adminBody"></div>
   </section>
 </main>
+
+<!-- 点検が長くかかったときの確認 -->
+<div id="longDlg" class="dlg hidden"><div class="card" role="dialog" aria-modal="true" aria-labelledby="longTitle">
+  <h2 id="longTitle"></h2><p>途中で出動や休憩はありませんでしたか。</p>
+  <button class="primary" onclick="answerLong('完了')">続けて点検していた</button>
+  <button onclick="answerLong('時間不明')">途中で中断した・わからない</button>
+  <button onclick="document.getElementById('longDlg').classList.add('hidden')">点検に戻る</button></div></div>
 
 <nav id="nav" class="hidden">
   <button id="n-home" onclick="go('home')"><span class="i">🏠</span>ホーム</button>
@@ -410,7 +420,7 @@ async function afterLogin() {
 async function refreshMaster() {
   try {
     const r = await callApi("fetch_master", {});
-    master = { types: r.types, items: r.items, schedule: r.schedule, returnParts: r.returnParts };
+    master = { types: r.types, items: r.items, schedule: r.schedule, returnParts: r.returnParts, timing: r.timing };
     localStorage.setItem("shizai_master", JSON.stringify(master));
     const u = currentUserInfo(); u.name = r.user.name; u.isAdmin = r.user.isAdmin;
     localStorage.setItem("shizai_user", JSON.stringify(u));
@@ -526,6 +536,58 @@ function renderInspectList() {
     const done = todayRecords.some(r => r["種別ID"] === ty.id);
     return `<button class="list-btn" onclick="openInspect('${esc(ty.id)}')"><span>${esc(ty.name)}<br><span class="muted">${esc(ty.desc)}</span></span>${done ? '<span class="badge b-ok">今日 済</span>' : `<span class="muted">${esc(ty.freq)}</span>`}</button>`;
   }).join("");
+  // 測定期間の間だけ、タイマーへの入口を出す
+  const ph = timingPhase();
+  document.getElementById("inspTimer").innerHTML = ph ? `<a class="btn" style="display:block;text-align:center;margin-top:12px" href="timer.html">⏱️ ${ph === "紙" ? "紙の点検と補充の時間を測る" : "補充の時間を測る"}</a>` : "";
+}
+function timingPhase() {
+  const s = (master && master.timing) || {}, t = localYmd();
+  if (s.paperFrom && t >= s.paperFrom && t <= s.paperTo) return "紙";
+  if (s.appFrom && t >= s.appFrom && t <= s.appTo) return "アプリ";
+  return "";
+}
+
+// ---------- 点検の時間（自動） ----------
+// フライトナース業務は運航前と運航後が1つの点検なので、運航開始前の区分を入れ終えた所までを測る
+const TIMING_SECTION = { fn: "運航開始前" };
+function pauseInspect() {
+  if (!inspState.pausedAt) inspState.pausedAt = Date.now();
+  storeDraft(); renderPaused();
+}
+function resumeInspect() {
+  if (!inspState.pausedAt) return;
+  inspState.pausedMs = (inspState.pausedMs || 0) + Date.now() - inspState.pausedAt;
+  delete inspState.pausedAt;
+  storeDraft(); renderPaused();
+}
+function renderPaused() {
+  const p = inspState.pausedAt, measured = curTypeObj().mode !== "済チェック";
+  document.getElementById("inspPaused").innerHTML = p ? `<div class="msg info">${esc(new Date(p).toTimeString().slice(0, 5))}から中断中です。入力を始めると、自動で続きから測ります。<br><button style="margin-top:6px" onclick="resumeInspect()">再開する</button></div>` : "";
+  document.getElementById("btnPause").classList.toggle("hidden", !!p || !measured);
+  document.getElementById("inspLateRow").classList.toggle("hidden", !measured);
+}
+// 運航開始前の区分がそろった時刻を1回だけ残す
+function markSectionDone() {
+  const sec = TIMING_SECTION[curType];
+  if (!sec || inspState.sectionDoneAt) return;
+  const items = typeItems().filter(i => i.section === sec);
+  if (items.length && items.every(i => (inspState.res[i.id] || {}).status)) {
+    inspState.sectionDoneAt = Date.now(); inspState.sectionPausedMs = inspState.pausedMs || 0;
+  }
+}
+function inspectTiming() {
+  const t = { startedAt: inspState.startedAt, finishedAt: inspState.pausedAt || Date.now(), pausedMs: inspState.pausedMs || 0, state: "完了" };
+  if (TIMING_SECTION[curType]) {
+    t.finishedAt = inspState.sectionDoneAt || 0; t.pausedMs = inspState.sectionPausedMs || 0;
+    if (!t.finishedAt) t.state = "時間不明";
+  }
+  if (inspState.late) t.state = "まとめ入力";
+  return t;
+}
+function answerLong(state) {
+  inspState.longAnswer = state; storeDraft();
+  document.getElementById("longDlg").classList.add("hidden");
+  saveInspect();
 }
 
 function draftKey() { return "shizai_draft_" + curType + "_" + document.getElementById("inspDate").value; }
@@ -553,14 +615,19 @@ function reopenInspect() {
   window.inspState = draft || { startedAt: Date.now(), res: {}, memo: "" };
   document.getElementById("inspDraftNote").textContent = draft ? "途中まで入力した内容を復元しました" : "";
   document.getElementById("inspMemo").value = inspState.memo || "";
+  document.getElementById("inspLate").checked = !!inspState.late;
   weekRes = {};
   renderInspectItems();
+  renderPaused();
   loadWeek();
 }
 
+function storeDraft() { localStorage.setItem(draftKey(), JSON.stringify(inspState)); }
 function saveDraft() {
   inspState.memo = document.getElementById("inspMemo").value;
-  localStorage.setItem(draftKey(), JSON.stringify(inspState));
+  resumeInspect(); // 中断のまま入力を始めたら、続きから測る
+  markSectionDone();
+  storeDraft();
   updateLeft();
 }
 
@@ -724,9 +791,24 @@ async function saveInspect() {
   const ngNoNote = items.filter(i => inspState.res[i.id].status === "NG" && !String(inspState.res[i.id].note || "").trim());
   if (ngNoNote.length) { msg(`「${ngNoNote[0].name}」の異常の内容を入れてください`, "err"); return; }
   const date = document.getElementById("inspDate").value;
-  if (!inspState.clientSubmitId) { inspState.clientSubmitId = newSubmitId(); saveDraft(); }
+  inspState.memo = document.getElementById("inspMemo").value;
+  const finishedAt = inspState.pausedAt || Date.now();
+  let timing = null;
+  if (curTypeObj().mode !== "済チェック") {
+    timing = inspectTiming();
+    const min = Math.round((timing.finishedAt - timing.startedAt - timing.pausedMs) / 60000);
+    if (timing.state === "完了" && min > ((master.timing || {}).longMin || 30)) {
+      if (!inspState.longAnswer) {
+        document.getElementById("longTitle").textContent = `点検の時間が${min}分になっています`;
+        document.getElementById("longDlg").classList.remove("hidden");
+        return;
+      }
+      timing.state = inspState.longAnswer;
+    }
+  }
+  if (!inspState.clientSubmitId) { inspState.clientSubmitId = newSubmitId(); storeDraft(); }
   const payload = {
-    date: date, typeId: curType, startedAt: inspState.startedAt, finishedAt: Date.now(),
+    date: date, typeId: curType, startedAt: inspState.startedAt, finishedAt: finishedAt, pausedMs: inspState.pausedMs || 0, timing: timing,
     memo: document.getElementById("inspMemo").value, clientSubmitId: inspState.clientSubmitId,
     results: items.map(i => {
       const r = inspState.res[i.id];
@@ -907,7 +989,7 @@ async function loadHistory() {
 }
 function renderHistory() {
   document.getElementById("hsList").innerHTML = historyRows.length ? historyRows.map((r, idx) => `
-    <div class="card"><button class="list-btn" onclick="toggleDetail(${idx})"><span>${esc(r["点検日"])} ${esc(r["種別名"])}<br><span class="muted">${esc(r["点検者"])}／${r["所要秒"] ? (r["所要秒"] < 60 ? r["所要秒"] + "秒" : Math.round(r["所要秒"] / 60) + "分") : ""}</span></span>
+    <div class="card"><button class="list-btn" onclick="toggleDetail(${idx})"><span>${esc(r["点検日"])} ${esc(r["種別名"])}<br><span class="muted">${esc(r["点検者"])}</span></span>
       <span class="badge ${r["総合判定"] === "異常あり" ? "b-exp" : "b-ok"}">${esc(r["総合判定"])}</span></button>
       ${r["異常項目"] ? `<div>異常：${esc(r["異常項目"])}</div>` : ""}${r["期限切れ件数"] ? `<div>期限切れ：${esc(r["期限切れ件数"])}件</div>` : ""}${r["備考"] ? `<div class="muted">備考：${esc(r["備考"])}</div>` : ""}
       <div id="hd-${idx}" class="hidden"></div></div>`).join("") : '<div class="card muted">記録はありません</div>';
@@ -929,7 +1011,7 @@ function downloadCsv(filename, header, rows) {
 }
 function exportHistoryCsv() {
   if (!historyRows.length) { msg("先に「表示」を押してください", "err"); return; }
-  const cols = ["点検ID", "点検日", "種別名", "点検者", "開始時刻", "保存時刻", "所要秒", "総合判定", "異常件数", "異常項目", "期限切れ件数", "期限切れ見逃し件数", "期限間近件数", "備考"];
+  const cols = ["点検ID", "点検日", "種別名", "点検者", "保存時刻", "総合判定", "異常件数", "異常項目", "期限切れ件数", "期限切れ見逃し件数", "期限間近件数", "備考"];
   downloadCsv(`点検履歴_${document.getElementById("hsFrom").value}_${document.getElementById("hsTo").value}.csv`, cols, historyRows.map(r => cols.map(c => r[c])));
 }
 
@@ -1207,13 +1289,15 @@ async function rotateQr() {
   catch (e) { showError(e); }
 }
 
-// 研究用の集計（点検にかかった時間、異常、期限切れ、見逃し）
+// 研究用の集計（件数）と、点検・補充の時間
 async function renderResearch() {
   const t = localYmd();
   document.getElementById("adminBody").innerHTML = `<div class="card"><h2>研究データ</h2>
     <div class="row"><div><label>から</label><input id="rsFrom" type="date" value="${t.slice(0, 8)}01"></div><div><label>まで</label><input id="rsTo" type="date" value="${t}"></div></div>
-    <div class="row" style="margin-top:10px"><button class="primary" onclick="loadResearch()">集計</button><button onclick="exportResearchCsv()">CSV出力</button></div>
-    <div id="rsBody"></div></div>`;
+    <div class="row" style="margin-top:10px"><button class="primary" onclick="loadResearch()">件数を集計</button><button onclick="exportResearchCsv()">CSV出力</button></div>
+    <div id="rsBody"></div></div>
+    <div id="tmSettings"></div><div id="tmBody"></div><div id="tmDispatch"></div>`;
+  loadTimings();
 }
 let researchRows = [];
 async function loadResearch() {
@@ -1222,19 +1306,103 @@ async function loadResearch() {
     const by = {};
     r.rows.forEach(x => {
       const k = x["種別名"];
-      by[k] = by[k] || { n: 0, sec: [], ng: 0, exp: 0, missed: 0 };
-      by[k].n++; if (Number(x["所要秒"]) > 0) by[k].sec.push(Number(x["所要秒"]));
+      by[k] = by[k] || { n: 0, ng: 0, exp: 0, missed: 0 };
+      by[k].n++;
       by[k].ng += Number(x["異常件数"]) || 0; by[k].exp += Number(x["期限切れ件数"]) || 0; by[k].missed += Number(x["期限切れ見逃し件数"]) || 0;
     });
-    const med = a => { if (!a.length) return ""; const s = a.slice().sort((p, q) => p - q); const m = Math.floor(s.length / 2); return s.length % 2 ? s[m] : Math.round((s[m - 1] + s[m]) / 2); };
-    researchRows = Object.keys(by).map(k => [k, by[k].n, by[k].sec.length ? Math.round(by[k].sec.reduce((p, q) => p + q, 0) / by[k].sec.length) : "", med(by[k].sec), by[k].ng, by[k].exp, by[k].missed]);
-    document.getElementById("rsBody").innerHTML = `<table><tr><th>点検</th><th>回数</th><th>平均秒</th><th>中央値秒</th><th>異常</th><th>期限切れ</th><th>見逃し</th></tr>${researchRows.map(r => `<tr>${r.map(c => `<td>${esc(c)}</td>`).join("")}</tr>`).join("")}</table>
-      <p class="muted">「見逃し」＝期限切れの品目をOKとして保存した件数。所要秒＝点検画面を開いてから保存を押すまで。</p>`;
+    researchRows = Object.keys(by).map(k => [k, by[k].n, by[k].ng, by[k].exp, by[k].missed]);
+    document.getElementById("rsBody").innerHTML = `<table><tr><th>点検</th><th>回数</th><th>異常</th><th>期限切れ</th><th>見逃し</th></tr>${researchRows.map(r => `<tr>${r.map(c => `<td>${esc(c)}</td>`).join("")}</tr>`).join("")}</table>
+      <p class="muted">「見逃し」＝期限切れの品目をOKとして保存した件数。</p>`;
   } catch (e) { showError(e); }
 }
 function exportResearchCsv() {
-  if (!researchRows.length) { msg("先に「集計」を押してください", "err"); return; }
-  downloadCsv(`研究データ_${document.getElementById("rsFrom").value}_${document.getElementById("rsTo").value}.csv`, ["点検", "回数", "平均秒", "中央値秒", "異常件数", "期限切れ件数", "期限切れ見逃し件数"], researchRows);
+  if (!researchRows.length) { msg("先に「件数を集計」を押してください", "err"); return; }
+  downloadCsv(`研究データ_${document.getElementById("rsFrom").value}_${document.getElementById("rsTo").value}.csv`, ["点検", "回数", "異常件数", "期限切れ件数", "期限切れ見逃し件数"], researchRows);
+}
+
+// ---------- 点検・補充の時間（紙とアプリの比較） ----------
+let timingData = null;
+const PHASES = ["紙", "アプリ"];
+function median(a) { if (!a.length) return null; const s = a.slice().sort((p, q) => p - q), m = Math.floor(s.length / 2); return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; }
+function minSec(v) { if (v === null) return "―"; const s = Math.round(v); return s < 60 ? s + "秒" : Math.floor(s / 60) + "分" + (s % 60 ? s % 60 + "秒" : ""); }
+
+async function loadTimings() {
+  try { timingData = await callApi("fetch_timings", {}); } catch (e) { showError(isNetworkError(e) ? new Error("電波がないため時間の記録を読み込めません") : e); return; }
+  if (adminCur !== "research") return;
+  drawTimingSettings(); drawTimingSummary(); drawDispatch();
+}
+function drawTimingSettings() {
+  const s = timingData.settings;
+  const d = (k, l) => `<div><label for="ts-${k}">${l}</label><input id="ts-${k}" type="date" value="${esc(s[k])}"></div>`;
+  document.getElementById("tmSettings").innerHTML = `<div class="card"><h2>時間を測る期間</h2>
+    <div class="hint">期間を入れると、タイマーと点検の画面が自動で切り替わります。期間の外で測った分は練習として残り、集計には入りません。</div>
+    <h3>紙の期間</h3><div class="row">${d("paperFrom", "から")}${d("paperTo", "まで")}</div>
+    <h3>アプリの期間</h3><div class="row">${d("appFrom", "から")}${d("appTo", "まで")}</div>
+    <label for="ts-longMin">押し忘れの確認を出す時間（分）</label><input id="ts-longMin" inputmode="numeric" value="${esc(s.longMin)}">
+    <button class="primary" style="width:100%;margin-top:12px" onclick="saveTimingSettings()">期間を保存</button>
+    <p class="muted" style="margin-top:12px">スタッフに案内するページ：<a href="timer.html">${esc(new URL("timer.html", location.href).href)}</a></p></div>`;
+}
+async function saveTimingSettings() {
+  const s = {};
+  ["paperFrom", "paperTo", "appFrom", "appTo", "longMin"].forEach(k => { s[k] = document.getElementById("ts-" + k).value.trim(); });
+  try { await callApi("save_timing_settings", { settings: s }); msg("期間を保存しました", "ok"); await loadTimings(); refreshMasterQuiet(); } catch (e) { showError(e); }
+}
+async function refreshMasterQuiet() {
+  if (!master) return;
+  master.timing = timingData.settings; localStorage.setItem("shizai_master", JSON.stringify(master));
+}
+// 紙の点検はタイマー、アプリの点検は自動の記録だけを使う。補充はどちらもタイマー
+function timingRowsOf(phase) {
+  return timingData.rows.filter(r => r["測定期間"] === phase && (r["区分"] === "補充" || r["方法"] === (phase === "紙" ? "タイマー" : "自動")));
+}
+// 1日の合計は、毎日の点検がすべて測れた日だけで出す（一部だけの日を混ぜると短く見えるため）
+function timingDays(phase) {
+  const need = activeTypes().filter(t => t.freq === "毎日" && t.mode !== "済チェック").map(t => t.id);
+  const disp = {}; timingData.dispatch.forEach(x => { if (x.n !== "") disp[x.date] = x.n; });
+  const days = {};
+  timingRowsOf(phase).forEach(r => { (days[r["作業日"]] = days[r["作業日"]] || []).push(r); });
+  return Object.keys(days).sort().map(d => {
+    const list = days[d], sum = k => list.filter(r => r["区分"] === k).reduce((a, r) => a + (Number(r["作業秒"]) || 0), 0);
+    return { date: d, ok: list.every(r => r["状態"] === "完了") && need.every(id => list.some(r => r["種別ID"] === id)), check: sum("点検"), refill: sum("補充"),
+      hasRefill: list.some(r => r["種別ID"] === "refill_dispatch"), n: disp[d] === undefined ? null : disp[d] };
+  });
+}
+function drawTimingSummary() {
+  const st = PHASES.map(ph => {
+    const days = timingDays(ph), okDays = days.filter(d => d.ok), withN = okDays.filter(d => d.n !== null), n = withN.reduce((a, d) => a + d.n, 0);
+    return { total: median(okDays.map(d => d.check + d.refill)), check: median(okDays.map(d => d.check)), refill: median(okDays.map(d => d.refill)),
+      per: n ? withN.reduce((a, d) => a + d.check + d.refill, 0) / n : null, days: `${okDays.length}日／${days.length}日`, noRefill: okDays.filter(d => d.n > 0 && !d.hasRefill).length };
+  });
+  const line = (l, f) => `<tr><td>${l}</td>${st.map(x => `<td>${f(x)}</td>`).join("")}</tr>`;
+  const names = [];
+  PHASES.forEach(ph => timingRowsOf(ph).forEach(r => { if (!names.some(x => x.id === r["種別ID"])) names.push({ id: r["種別ID"], name: r["種別名"] }); }));
+  const byType = names.map(t => `<tr><td>${esc(t.name)}</td>${PHASES.map(ph => {
+    const all = timingRowsOf(ph).filter(r => r["種別ID"] === t.id), use = all.filter(r => r["状態"] === "完了");
+    return `<td>${minSec(median(use.map(r => Number(r["作業秒"]))))}<div class="muted">${use.length}回${all.length > use.length ? "・除外" + (all.length - use.length) : ""}</div></td>`;
+  }).join("")}</tr>`).join("");
+  const head = l => `<tr><th>${l}</th><th>紙</th><th>アプリ</th></tr>`;
+  const warn = st.map((x, i) => x.noRefill ? `${PHASES[i]}の期間に、出動があったのに補充の記録がない日が${x.noRefill}日あります。` : "").join("");
+  document.getElementById("tmBody").innerHTML = `<div class="card"><h2>点検と補充の時間</h2>
+    <table>${head("1日あたり（中央値）")}${line("<b>合計</b>", x => "<b>" + minSec(x.total) + "</b>")}${line("始業点検", x => minSec(x.check))}${line("補充", x => minSec(x.refill))}${line("合計÷出動件数", x => minSec(x.per))}${line("合計を出せた日／記録のある日", x => x.days)}</table>
+    ${warn ? `<div class="msg info">${warn}</div>` : ""}
+    ${names.length ? `<h3>種類ごと（1回の中央値）</h3><table>${head("種類")}${byType}</table>` : ""}
+    <p class="muted">毎日の点検がすべて測れた日だけで、1日の合計を出しています。あとから入力・時間不明・まとめ入力は集計から除きます。</p>
+    <button style="width:100%" onclick="exportTimingCsv()">時間の記録をCSV出力（研究ID・氏名なし）</button></div>`;
+}
+function exportTimingCsv() {
+  if (!timingData.rows.length) { msg("時間の記録はまだありません", "err"); return; }
+  const disp = {}; timingData.dispatch.forEach(x => { disp[x.date] = x.n; });
+  downloadCsv(`作業時間_${localYmd()}.csv`, timingData.head.concat("その日の出動件数"), timingData.rows.map(r => timingData.head.map(h => r[h]).concat(disp[r["作業日"]] === undefined ? "" : disp[r["作業日"]])));
+}
+function drawDispatch() {
+  const s = timingData.settings, t = localYmd(), disp = {}, days = [];
+  timingData.dispatch.forEach(x => { disp[x.date] = x.n; });
+  [[s.paperFrom, s.paperTo], [s.appFrom, s.appTo]].forEach(p => { if (p[0]) for (let d = p[0]; d <= p[1] && d <= t; d = addDaysYmd(d, 1)) days.push(d); });
+  if (!days.length) { document.getElementById("tmDispatch").innerHTML = ""; return; }
+  drawSheet("tmDispatch", "1日の出動件数", "測定期間の日ごとに、出動した件数を入れます。出動がなかった日は 0 を入れてください（空欄は「未入力」として扱います）。",
+    [{ key: "date", label: "日付", width: 110, readonly: true }, { key: "n", label: "出動件数", type: "num", width: 80 }],
+    days.reverse().map(d => ({ date: d, n: disp[d] === undefined ? "" : disp[d] })),
+    async rows => { await callApi("save_dispatch", { list: rows.map(r => ({ date: r.date, n: String(r.n).trim() })) }); await loadTimings(); }, null);
 }
 
 // =====================================================================
