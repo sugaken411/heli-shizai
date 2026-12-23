@@ -234,7 +234,10 @@ input[type="date"] { display:block; min-width:0; max-width:100%; text-align:left
       </div>
       <div class="row" style="margin-top:8px"><button onclick="histRange(0)">今日</button><button onclick="histRange(6)">1週間</button><button onclick="histRange('month')">今月</button><button onclick="histRange('last')">先月</button></div>
       <div class="row" style="margin-top:10px"><button class="primary" onclick="loadHistory()">表示</button><button onclick="exportHistoryCsv()">CSV出力</button></div>
+      <div id="hsAdmin" class="hidden"><button style="width:100%;margin-top:8px" onclick="exportHistoryAnonCsv()">匿名でCSV出力（集計・発表用）</button>
+        <p class="muted">時間と「協力の状況」は管理者だけに表示されます。集計や発表に使うときは、匿名のCSVを使ってください。</p></div>
     </div>
+    <div id="hsPeople"></div>
     <div id="hsList"></div>
   </section>
 
@@ -1054,13 +1057,45 @@ async function loadHistory() {
   if (f > t) { msg("「から」の日付が「まで」より後になっています", "err"); return; }
   try {
     const r = await callApi("fetch_records", { from: document.getElementById("hsFrom").value, to: document.getElementById("hsTo").value });
-    historyRows = r.rows.sort((a, b) => String(b["保存時刻"]).localeCompare(String(a["保存時刻"])));
+    historyRows = r.rows;
+    historyPeople = {};
+    const isAdmin = !!currentUserInfo().isAdmin;
+    document.getElementById("hsAdmin").classList.toggle("hidden", !isAdmin);
+    if (isAdmin) {
+      // 紙の点検と補充（タイマーで測った分）も、管理者の履歴に並べる
+      const d = await callApi("fetch_history_detail", { from: f, to: t });
+      historyPeople = d.people;
+      historyRows = historyRows.concat(d.rows.map(x => ({ _timer: true, "点検ID": x["記録ID"], "点検日": x["作業日"], "種別名": x["種別名"], "点検者": x["氏名"], "区分": x["区分"], "開始時刻": x["開始時刻"],
+        "保存時刻": x["終了時刻"] || x["登録日時"], "所要秒": x["作業秒"], "中断秒": x["中断秒"], "状態": x["状態"] })));
+    }
+    historyRows.sort((a, b) => String(b["保存時刻"]).localeCompare(String(a["保存時刻"])));
     renderHistory();
   } catch (e) { showError(isNetworkError(e) ? new Error("電波がないため履歴を読み込めません") : e); }
 }
+let historyPeople = {};   // 管理者だけ：氏名→研究ID（匿名CSV用）
+// かかった時間（サーバが時間を返すのは管理者だけなので、看護師の画面では空になる）
+function historyTime(r) {
+  if (r["状態"] === "時間不明") return "時間不明";
+  if (r["所要秒"] === "" || r["所要秒"] === undefined) return "";
+  return `${String(r["開始時刻"] || "").slice(11, 16)}〜 ${minSec(Number(r["所要秒"]))}${Number(r["中断秒"]) ? "（中断 " + minSec(Number(r["中断秒"])) + "）" : ""}${r["状態"] === "あとから入力" ? "・あとから入力" : ""}`;
+}
+function renderHistoryPeople() {
+  const by = {};
+  historyRows.forEach(r => {
+    const p = by[r["点検者"]] = by[r["点検者"]] || { app: 0, paper: 0, refill: 0, last: "" };
+    p[!r._timer ? "app" : r["区分"] === "補充" ? "refill" : "paper"]++;
+    if (r["点検日"] > p.last) p.last = r["点検日"];
+  });
+  const names = Object.keys(by).sort((a, b) => a.localeCompare(b, "ja"));
+  document.getElementById("hsPeople").innerHTML = currentUserInfo().isAdmin && names.length ? `<div class="card"><h2>協力の状況（記録の件数）</h2>
+    <table><tr><th>氏名</th><th>アプリの点検</th><th>紙の点検</th><th>補充</th><th>最後の日</th></tr>${names.map(n => `<tr><td>${esc(n)}</td><td>${by[n].app}</td><td>${by[n].paper}</td><td>${by[n].refill}</td><td>${esc(by[n].last.slice(5).replace("-", "/"))}</td></tr>`).join("")}</table>
+    <p class="muted">紙の点検と補充は、タイマーで測った件数です。</p></div>` : "";
+}
 function renderHistory() {
-  document.getElementById("hsList").innerHTML = historyRows.length ? historyRows.map((r, idx) => `
-    <div class="card"><button class="list-btn" onclick="toggleDetail(${idx})"><span>${esc(r["点検日"])} ${esc(r["種別名"])}<br><span class="muted">${esc(r["点検者"])}</span></span>
+  renderHistoryPeople();
+  document.getElementById("hsList").innerHTML = historyRows.length ? historyRows.map((r, idx) => r._timer ? `
+    <div class="card"><b>⏱️ ${esc(r["点検日"])} ${esc(r["種別名"])}</b><div class="muted">${esc(r["点検者"])}／${esc(historyTime(r))}</div></div>` : `
+    <div class="card"><button class="list-btn" onclick="toggleDetail(${idx})"><span>${esc(r["点検日"])} ${esc(r["種別名"])}<br><span class="muted">${esc(r["点検者"])}${historyTime(r) ? "／" + esc(historyTime(r)) : ""}</span></span>
       <span class="badge ${r["総合判定"] === "異常あり" ? "b-exp" : "b-ok"}">${esc(r["総合判定"])}</span></button>
       ${r["異常項目"] ? `<div>異常：${esc(r["異常項目"])}</div>` : ""}${r["期限切れ件数"] ? `<div>期限切れ：${esc(r["期限切れ件数"])}件</div>` : ""}${r["備考"] ? `<div class="muted">備考：${esc(r["備考"])}</div>` : ""}
       <div id="hd-${idx}" class="hidden"></div></div>`).join("") : '<div class="card muted">記録はありません</div>';
@@ -1080,10 +1115,22 @@ function downloadCsv(filename, header, rows) {
   a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
   a.download = filename; a.click();
 }
-function exportHistoryCsv() {
+function historyCsv(kind, cols, rows) {
   if (!historyRows.length) { msg("先に「表示」を押してください", "err"); return; }
-  const cols = ["点検ID", "点検日", "種別名", "点検者", "保存時刻", "総合判定", "異常件数", "異常項目", "期限切れ件数", "期限切れ見逃し件数", "期限間近件数", "備考"];
-  downloadCsv(`点検履歴_${document.getElementById("hsFrom").value}_${document.getElementById("hsTo").value}.csv`, cols, historyRows.map(r => cols.map(c => r[c])));
+  downloadCsv(`点検履歴${kind}_${document.getElementById("hsFrom").value}_${document.getElementById("hsTo").value}.csv`, cols, rows.map(r => cols.map(c => r[c])));
+}
+const HISTORY_TIME_COLS = ["記録方法", "開始時刻", "保存時刻", "所要秒", "中断秒", "時間の状態"];
+function historyCsvRows() {
+  return historyRows.map(r => Object.assign({}, r, { "記録方法": r._timer ? "タイマー" : "アプリ", "時間の状態": r["状態"] || "" }));
+}
+function exportHistoryCsv() {
+  const time = currentUserInfo().isAdmin ? HISTORY_TIME_COLS : ["保存時刻"];
+  historyCsv("", ["点検ID", "点検日", "種別名", "点検者"].concat(time, ["総合判定", "異常件数", "異常項目", "期限切れ件数", "期限切れ見逃し件数", "期限間近件数", "備考"]), historyCsvRows());
+}
+// 匿名：氏名を研究IDに置き換える。備考や異常の内容は、文の中に名前が入ることがあるので出さない
+function exportHistoryAnonCsv() {
+  historyCsv("_匿名", ["点検日", "種別名", "研究ID"].concat(HISTORY_TIME_COLS, ["総合判定", "異常件数", "期限切れ件数", "期限切れ見逃し件数", "期限間近件数"]),
+    historyCsvRows().map(r => Object.assign(r, { "研究ID": historyPeople[r["点検者"]] || "不明" })));
 }
 
 // =====================================================================
@@ -1201,8 +1248,8 @@ function exportLogsCsv() {
 
 // ---------- 点検の種類 ----------
 // ---------- 表で編集（エクセルのようにマスへ直接書き、最後に「まとめて保存」） ----------
-// cols: [{key, label, type:"text"|"num"|"select"|"check", options, width, readonly, fixed, redraw}]
-// fixed(行) が文字を返すマスは、書き換えられずその文字を出す。redraw の列は、変えるたびに表を描き直す
+// cols: [{key, label, type:"text"|"num"|"select"|"check", options, width, readonly, fixed, redraw, sticky}]
+// fixed(行) が文字を返すマスは、書き換えられずその文字を出す。redraw の列は、変えるたびに表を描き直す。sticky の列は、横に動かしても左に残る
 // 変更した行には色が付き、保存すると変更した行だけを送る
 let sheetState = null;
 function drawSheet(boxId, title, hint, cols, rows, onSave, addTemplate, extraHtml) {
@@ -1216,16 +1263,19 @@ function renderSheet() {
     const on = `onchange="sheetSet(${k},'${c.key}',this)"`;
     const fix = c.fixed && c.fixed(r);
     if (fix) return `<td class="muted" style="text-align:center">${esc(fix)}</td>`;
-    if (c.type === "check") return `<td style="text-align:center"><input type="checkbox" ${v ? "checked" : ""} ${on} style="width:28px;min-height:28px"></td>`;
+    if (c.type === "check") return `<td style="text-align:center;min-width:${c.width || 0}px"><input type="checkbox" ${v ? "checked" : ""} ${on} style="width:28px;min-height:28px"></td>`;
     if (c.type === "select") return `<td><select ${on} style="min-width:${c.width || 100}px">${c.options.map(o => `<option ${String(o) === String(v) ? "selected" : ""}>${esc(o)}</option>`).join("")}</select></td>`;
     if (c.readonly && !r._new) return `<td style="min-width:${c.width || 100}px;text-align:left">${esc(v)}</td>`;
-    return `<td><input ${c.type === "num" ? 'inputmode="numeric"' : ""} ${c.placeholder ? `placeholder="${esc(c.placeholder)}"` : ""} value="${esc(v === undefined || v === null ? "" : v)}" ${on} style="min-width:${c.width || 100}px"></td>`;
+    return `<td ${c.sticky ? 'class="sticky"' : ""}><input ${c.type === "num" ? 'inputmode="numeric"' : ""} ${c.placeholder ? `placeholder="${esc(c.placeholder)}"` : ""} value="${esc(v === undefined || v === null ? "" : v)}" ${on} style="min-width:${c.width || 100}px"></td>`;
   };
   const dirty = st.rows.filter(r => r._dirty).length;
+  const oldWrap = document.querySelector(`#${st.boxId} .grid-wrap`), left = oldWrap ? oldWrap.scrollLeft : 0;
   document.getElementById(st.boxId).innerHTML = `<div class="card"><h2>${esc(st.title)}</h2><div class="hint">${st.hint}</div>${st.extraHtml}
-    <div class="grid-wrap"><table class="grid sheet"><thead><tr><th>#</th>${st.cols.map(c => `<th>${esc(c.label)}</th>`).join("")}</tr></thead>
+    <div class="grid-wrap"><table class="grid sheet"><thead><tr><th>#</th>${st.cols.map(c => `<th ${c.sticky ? 'class="sticky"' : ""}>${esc(c.label)}</th>`).join("")}</tr></thead>
     <tbody>${st.rows.map((r, k) => `<tr style="${r._dirty ? "background:var(--msginfo)" : ""}"><td class="muted">${k + 1}</td>${st.cols.map(c => cell(r, c, k)).join("")}</tr>`).join("")}</tbody></table></div>
     <div class="row" style="margin-top:10px">${st.addTemplate ? `<button onclick="sheetAdd()">＋ 行を追加</button>` : ""}<button class="primary" onclick="sheetSave()" ${dirty ? "" : "disabled"}>まとめて保存（${dirty}行）</button></div></div>`;
+  // 描き直しても、横に動かした位置を保つ
+  document.querySelector(`#${st.boxId} .grid-wrap`).scrollLeft = left;
 }
 function sheetSet(k, key, el) {
   const r = sheetState.rows[k];
@@ -1344,10 +1394,11 @@ async function loadUsers() {
   drawSheet("adminBody", "利用者と権限",
     `マスを押して直接書き換え、最後に「まとめて保存」。<br>・新しい人は「＋ 行を追加」で、メールと初期パスワード（8文字以上）を入れます<br>・パスワードを忘れた人は「新しいパスワード」欄に入れて保存すると再設定できます<br>・職員IDは6桁の数字です。空欄のままでも使えます<br>・やめた人は状態を「停止」にします。ログインできなくなり、記録は残ります
     <details style="margin-top:8px"><summary>権限の決め方</summary>・<b>管理者</b>：全部できます。利用者の管理とリンク集は管理者だけです<br>・<b>看護師</b>：点検・期限・貸出・履歴が使えます。右の4つは、任せたい人だけチェックします<br>　<b>点検内容の編集</b>：点検の種類、品目、定期予定を変える<br>　<b>記録の確認</b>：誰がいつ操作したかの記録を見る、貸出の記録を直す<br>　<b>研究データ</b>：集計を見る、時間を測る期間と出動件数を入れる<br>　<b>返却QR</b>：返却用のURLを見る、キーを変える<br>・変えた権限はすぐ効きます。画面のボタンは、本人がアプリを開き直すと変わります</details>`,
-    [{ key: "name", label: "氏名", width: 130 }, { key: "email", label: "メールアドレス", width: 200, readonly: true }, { key: "staffId", label: "職員ID（6桁）", type: "num", width: 90 }, { key: "job", label: "職種", width: 100 },
-     { key: "role", label: "役割", type: "select", options: ["看護師", "管理者"], width: 100, redraw: true }, { key: "status", label: "状態", type: "select", options: ["有効", "停止", "申請中"], width: 100 }]
-      .concat(Object.keys(permNames).map(p => ({ key: "p_" + p, label: permNames[p], type: "check", fixed: isAd })),
-        [{ key: "password", label: "新しいパスワード", width: 140, placeholder: "変えるときだけ" }]),
+    [{ key: "name", label: "氏名", width: 120, sticky: true }, { key: "role", label: "役割", type: "select", options: ["看護師", "管理者"], width: 100, redraw: true },
+     { key: "status", label: "状態", type: "select", options: ["有効", "停止", "申請中"], width: 100 }]
+      .concat(Object.keys(permNames).map(p => ({ key: "p_" + p, label: permNames[p], type: "check", width: 76, fixed: isAd })),
+        [{ key: "staffId", label: "職員ID（6桁）", type: "num", width: 110 }, { key: "job", label: "職種", width: 100 }, { key: "email", label: "メールアドレス", width: 200, readonly: true },
+         { key: "password", label: "新しいパスワード", width: 140, placeholder: "変えるときだけ" }]),
     users.map(u => {
       const row = { name: u.name, email: u.email, staffId: u.staffId, job: u.job, role: u.role === "管理者" ? "管理者" : "看護師", status: u.status, password: "" };
       Object.keys(permNames).forEach(p => { row["p_" + p] = u.perms.indexOf(p) >= 0; });
