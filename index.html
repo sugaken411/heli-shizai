@@ -1073,7 +1073,7 @@ async function loadHistory() {
   } catch (e) { showError(isNetworkError(e) ? new Error("電波がないため履歴を読み込めません") : e); }
 }
 let historyPeople = {};   // 管理者だけ：氏名→研究ID（匿名CSV用）
-// かかった時間（サーバが時間を返すのは管理者だけなので、看護師の画面では空になる）
+// かかった時間（サーバが時間を返すのは管理者だけなので、一般の人の画面では空になる）
 function historyTime(r) {
   if (r["状態"] === "時間不明") return "時間不明";
   if (r["所要秒"] === "" || r["所要秒"] === undefined) return "";
@@ -1179,7 +1179,7 @@ async function renderLinks() {
     { group: "データ・サーバ", name: "サーバのプログラム（Google Apps Script）", url: info.scriptUrl, desc: "サーバの設定（Script Properties）とデプロイの確認用" },
     { group: "プログラム", name: "GitHub（ソースコード）", url: REPO_URL, desc: "画面とサーバのプログラム。AIへの引き継ぎは CLAUDE.md / AGENTS.md" },
     { group: "プログラム", name: "変更の一覧（GitHub のプルリクエスト）", url: REPO_URL + "/pulls?q=is%3Apr", desc: "これまでの修正と、確認待ちの修正" },
-    { group: "プログラム", name: "このアプリ（GitHub Pages）", url: appBase, desc: "看護師に案内するURL" }
+    { group: "プログラム", name: "このアプリ（GitHub Pages）", url: appBase, desc: "スタッフに案内するURL" }
   ];
   const mine = info.links.filter(l => l.active !== false && l.url);
   const all = fixed.concat(mine);
@@ -1390,17 +1390,20 @@ async function loadUsers() {
   const pendingHtml = pending.length ? `<div class="msg info"><b>利用申請が ${pending.length} 件あります</b>${pending.map(u => `
     <div class="row" style="margin-top:8px"><span style="flex:3">${esc(u.name)}（${esc(u.job || "職種なし")}）<br><span class="muted">${esc(u.email)}／${esc(u.registered)}申請</span></span>
     <button class="primary" style="flex:1" onclick="decideUser('${esc(u.email)}','有効')">承認</button><button style="flex:1" onclick="decideUser('${esc(u.email)}','停止')">却下</button></div>`).join("")}</div>` : "";
+  // 職種は利用申請と同じ選択肢。前に自由に書いた職種も、そのまま選べるように残す
+  const jobs = [""].concat(Array.from(document.getElementById("rqJob").options).map(o => o.value));
+  users.forEach(u => { if (jobs.indexOf(u.job) < 0) jobs.push(u.job); });
   const isAd = r => r.role === "管理者" ? "できる" : "";
   drawSheet("adminBody", "利用者と権限",
-    `マスを押して直接書き換え、最後に「まとめて保存」。<br>・新しい人は「＋ 行を追加」で、メールと初期パスワード（8文字以上）を入れます<br>・パスワードを忘れた人は「新しいパスワード」欄に入れて保存すると再設定できます<br>・職員IDは6桁の数字です。空欄のままでも使えます<br>・やめた人は状態を「停止」にします。ログインできなくなり、記録は残ります
-    <details style="margin-top:8px"><summary>権限の決め方</summary>・<b>管理者</b>：全部できます。利用者の管理とリンク集は管理者だけです<br>・<b>看護師</b>：点検・期限・貸出・履歴が使えます。右の4つは、任せたい人だけチェックします<br>　<b>点検内容の編集</b>：点検の種類、品目、定期予定を変える<br>　<b>記録の確認</b>：誰がいつ操作したかの記録を見る、貸出の記録を直す<br>　<b>研究データ</b>：集計を見る、時間を測る期間と出動件数を入れる<br>　<b>返却QR</b>：返却用のURLを見る、キーを変える<br>・変えた権限はすぐ効きます。画面のボタンは、本人がアプリを開き直すと変わります</details>`,
-    [{ key: "name", label: "氏名", width: 120, sticky: true }, { key: "role", label: "役割", type: "select", options: ["看護師", "管理者"], width: 100, redraw: true },
+    `マスを押して直接書き換え、最後に「まとめて保存」。<br>・新しい人は「＋ 行を追加」で、メールと初期パスワード（8文字以上）を入れます<br>・パスワードを忘れた人は「新しいパスワード」欄に入れて保存すると再設定できます<br>・職員IDは6桁の数字です（練習では 999999）。空欄のままでも使えます<br>・やめた人は状態を「停止」にします。ログインできなくなり、記録は残ります
+    <details style="margin-top:8px"><summary>権限の決め方</summary>・<b>管理者</b>：全部できます。利用者の管理とリンク集は管理者だけです<br>・<b>一般</b>：点検・期限・貸出・履歴が使えます。右の4つは、職種に関係なく、任せたい人だけチェックします<br>　<b>点検内容の編集</b>：点検の種類、品目、定期予定を変える<br>　<b>記録の確認</b>：誰がいつ操作したかの記録を見る、貸出の記録を直す<br>　<b>研究データ</b>：集計を見る、時間を測る期間と出動件数を入れる<br>　<b>返却QR</b>：返却用のURLを見る、キーを変える<br>・変えた権限はすぐ効きます。画面のボタンは、本人がアプリを開き直すと変わります</details>`,
+    [{ key: "name", label: "氏名", width: 120, sticky: true }, { key: "role", label: "役割", type: "select", options: ["一般", "管理者"], width: 100, redraw: true },
      { key: "status", label: "状態", type: "select", options: ["有効", "停止", "申請中"], width: 100 }]
       .concat(Object.keys(permNames).map(p => ({ key: "p_" + p, label: permNames[p], type: "check", width: 76, fixed: isAd })),
-        [{ key: "staffId", label: "職員ID（6桁）", type: "num", width: 110 }, { key: "job", label: "職種", width: 100 }, { key: "email", label: "メールアドレス", width: 200, readonly: true },
+        [{ key: "staffId", label: "職員ID（6桁）", type: "num", width: 110 }, { key: "job", label: "職種", type: "select", options: jobs, width: 120 }, { key: "email", label: "メールアドレス", width: 200, readonly: true },
          { key: "password", label: "新しいパスワード", width: 140, placeholder: "変えるときだけ" }]),
     users.map(u => {
-      const row = { name: u.name, email: u.email, staffId: u.staffId, job: u.job, role: u.role === "管理者" ? "管理者" : "看護師", status: u.status, password: "" };
+      const row = { name: u.name, email: u.email, staffId: u.staffId, job: u.job, role: u.role === "管理者" ? "管理者" : "一般", status: u.status, password: "" };
       Object.keys(permNames).forEach(p => { row["p_" + p] = u.perms.indexOf(p) >= 0; });
       return row;
     }),
@@ -1409,12 +1412,12 @@ async function loadUsers() {
         perms: Object.keys(permNames).filter(p => r["p_" + p]), password: r.password })) });
       loadUsers();
     },
-    () => ({ name: "", email: "", staffId: "", job: "看護師", role: "看護師", status: "有効", password: "" }), pendingHtml);
+    () => ({ name: "", email: "", staffId: "", job: "看護師", role: "一般", status: "有効", password: "" }), pendingHtml);
 }
 async function decideUser(email, status) {
   const u = users.find(x => x.email === email);
   try {
-    await callApi("save_users", { list: [{ email: email, name: u.name, job: u.job, role: "看護師", status: status }] });
+    await callApi("save_users", { list: [{ email: email, name: u.name, job: u.job, role: "一般", status: status }] });
     msg(status === "有効" ? `${u.name} さんを承認しました` : `${u.name} さんの申請を却下しました`, "ok");
     loadUsers();
   } catch (e) { showError(e); }

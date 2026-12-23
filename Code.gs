@@ -5,7 +5,7 @@
 // ・列は必ず1行目の見出し名で探す（固定の列番号は使わない）
 // ・秘密情報（署名鍵・返却受付キー）は Script Properties にだけ置く
 // =====================================================================
-const GAS_VERSION = "s1.6"; // s1.6(2026-12-23): 利用者ごとの追加権限と職員ID（6桁）、利用者の保存は全行を確かめてから書く / s1.5(2026-12-23): 点検・補充の時間の記録（タイマー、中断、研究ID、測定期間、出動件数）。点検者ごとの所要時間は管理者だけが履歴で見られ、集計と匿名CSVは研究IDにする / s1.4(2026-12-16): 管理画面にリンク集・記録の確認と修正（操作ログ・期限更新・貸出）・返却キー変更 / s1.3(2026-12-14): 使用期限を品目ごとに複数登録（入庫で追加・使用で削除） / s1.2(2026-12-14): 利用申請と承認、品目・種別・利用者の一括保存（表で編集） / s1.1(2026-12-14): 点検種別・定期予定を管理画面から編集、記録方式（済チェック）追加 / s1.0(2026-12-11): 初版
+const GAS_VERSION = "s1.6"; // s1.6(2026-12-23): 職種に関係なく利用者ごとに足せる権限（役割は「一般」「管理者」）と職員ID（6桁）、利用者の保存は全行を確かめてから書く / s1.5(2026-12-23): 点検・補充の時間の記録（タイマー、中断、研究ID、測定期間、出動件数）。点検者ごとの所要時間は管理者だけが履歴で見られ、集計と匿名CSVは研究IDにする / s1.4(2026-12-16): 管理画面にリンク集・記録の確認と修正（操作ログ・期限更新・貸出）・返却キー変更 / s1.3(2026-12-14): 使用期限を品目ごとに複数登録（入庫で追加・使用で削除） / s1.2(2026-12-14): 利用申請と承認、品目・種別・利用者の一括保存（表で編集） / s1.1(2026-12-14): 点検種別・定期予定を管理画面から編集、記録方式（済チェック）追加 / s1.0(2026-12-11): 初版
 
 // ---------- シート定義（見出しの並び）。新しい列は末尾に足す ----------
 const SHEETS = {
@@ -172,7 +172,7 @@ function currentUser(token) {
 }
 
 // ---------- 権限（s1.6） ----------
-// 管理者は全部できる。看護師には、下の権限を1人ずつ足せる（シートの「追加権限」列に名前をカンマ区切りで保存）
+// 役割は「管理者」と「一般」。管理者は全部できる。一般の人には、職種に関係なく下の権限を1人ずつ足せる（シートの「追加権限」列に名前をカンマ区切りで保存）
 const PERMS = { master: "点検内容の編集", records: "記録の確認", research: "研究データ", qr: "返却QR" };
 // 操作ごとに必要な権限。ここに無い管理操作（利用者・リンク集など）は管理者だけができる
 const ACTION_PERM = {
@@ -186,6 +186,8 @@ function permsOf_(u, isAdmin) {
   const names = String(u["追加権限"] || "").split(",").map(x => x.trim());
   return Object.keys(PERMS).filter(k => names.indexOf(PERMS[k]) >= 0);
 }
+// 一般の人は、前の版では「看護師」と保存されていた。古い画面も「看護師」で送ってくるので、管理者以外は「一般」と読む
+function roleOf_(v) { return String(v || "").trim() === "管理者" ? "管理者" : "一般"; }
 function canDo_(user, action) { return user.isAdmin || user.perms.indexOf(ACTION_PERM[action]) >= 0; }
 
 // 職員ID（6桁）。先頭の0が消えないよう文字で保存し、数字に変わっていたら0を補って読む
@@ -380,7 +382,7 @@ function changePassword(req, user) {
 
 function userStatus(v) { return String(v).trim() === "申請中" ? "申請中" : isOn(v) ? "有効" : "停止"; }
 function fetchUsers() {
-  return ok({ rows: readTable("users").rows.map(r => ({ email: String(r["メールアドレス"]), name: String(r["氏名"]), role: String(r["役割"]), job: String(r["職種"] || ""),
+  return ok({ rows: readTable("users").rows.map(r => ({ email: String(r["メールアドレス"]), name: String(r["氏名"]), role: roleOf_(r["役割"]), job: String(r["職種"] || ""),
     status: userStatus(r["有効"]), registered: toYmd(r["登録日"]), staffId: staffIdOf_(r), perms: permsOf_(r, false) })), permNames: PERMS });
 }
 
@@ -396,7 +398,7 @@ function requestAccess(req) {
     // いたずらで名簿が埋まらないよう、承認待ちは同時に30件まで
     if (t.rows.filter(r => String(r["有効"]).trim() === "申請中").length >= 30) return ng("申請が混み合っています。管理者に直接連絡してください。");
     const salt = Utilities.getUuid();
-    appendByHeader(t, { "メールアドレス": safe(email), "氏名": safe(req.name, 50), "役割": "看護師", "職種": safe(req.job, 30),
+    appendByHeader(t, { "メールアドレス": safe(email), "氏名": safe(req.name, 50), "役割": "一般", "職種": safe(req.job, 30),
       "パスワードハッシュ": hashPassword(req.password, salt), "パスワードソルト": salt, "有効": "申請中", "登録日": todayYmd() });
     writeLog(email, "利用申請", String(req.name).slice(0, 50));
     notifyAdmins("【資機材管理】利用申請が届きました", "氏名: " + req.name + "\n職種: " + (req.job || "") + "\nメール: " + email + "\n\nアプリの「管理」→「利用者」で承認してください。");
@@ -416,7 +418,7 @@ function saveUsers(req, admin) {
     const plans = [], seen = {};
     // 保存した後の「有効な人の職員ID」。同じ番号が2人になると、誰の操作か分からなくなる
     const after = {};
-    t.rows.forEach(r => { after[emailOf(r["メールアドレス"])] = { id: staffIdOf_(r), on: isOn(r["有効"]) }; });
+    t.rows.forEach(r => { after[emailOf(r["メールアドレス"])] = { id: staffIdOf_(r), on: isOn(r["有効"]), admin: roleOf_(r["役割"]) === "管理者" }; });
     for (let k = 0; k < list.length; k++) {
       const x = list[k], n = (list.length > 1 ? (k + 1) + "行目：" : "");
       const email = emailOf(x.email);
@@ -429,7 +431,7 @@ function saveUsers(req, admin) {
       const u = t.rows.find(r => emailOf(r["メールアドレス"]) === email);
       if (!u && !x.password) return ng(n + "新しい利用者には初期パスワードが必要です");
       if (x.isNew && u) return ng(n + "このメールアドレスは登録済みです");
-      const role = x.role === "管理者" ? "管理者" : "看護師";
+      const role = roleOf_(x.role);
       // 旧形式（active: true/false）も受け付ける
       const status = x.status || (x.active === false ? "停止" : "有効");
       if (email === admin.email && (role !== "管理者" || status !== "有効")) return ng(n + "自分自身の管理者権限は外せません");
@@ -442,15 +444,17 @@ function saveUsers(req, admin) {
         data["パスワードハッシュ"] = hashPassword(x.password, salt);
         data["パスワードソルト"] = salt;
       }
-      after[email] = { id: staffId === undefined ? (u ? staffIdOf_(u) : "") : staffId, on: status === "有効", n: n };
+      after[email] = { id: staffId === undefined ? (u ? staffIdOf_(u) : "") : staffId, on: status === "有効", admin: role === "管理者", n: n };
       // 操作ログには、変わったことだけを書く（職員IDの番号そのものは書かない）
       const notes = [status];
-      if (!u || String(u["役割"]).trim() !== role) notes.push("役割:" + role);
+      if (!u || roleOf_(u["役割"]) !== role) notes.push("役割:" + role);
       if (data["追加権限"] !== undefined && data["追加権限"] !== String(u ? u["追加権限"] : "")) notes.push("追加権限:" + (data["追加権限"] || "なし"));
       if (staffId !== undefined && staffId !== (u ? staffIdOf_(u) : "")) notes.push("職員IDを変更");
       if (x.password) notes.push("パスワードを設定");
       plans.push({ email: email, row: u ? u._row : 0, data: data, note: notes.join("／") });
     }
+    // 管理者どうしが同時に外し合っても、必ず1人は残す
+    if (!Object.keys(after).some(e => after[e].on && after[e].admin)) return ng("管理者が1人もいなくなるため保存できません");
     const owner = {};
     for (const email of Object.keys(after)) {
       const a = after[email];
