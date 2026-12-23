@@ -5,7 +5,7 @@
 // ・列は必ず1行目の見出し名で探す（固定の列番号は使わない）
 // ・秘密情報（署名鍵・返却受付キー）は Script Properties にだけ置く
 // =====================================================================
-const GAS_VERSION = "s1.6"; // s1.6(2026-12-23): 職種に関係なく利用者ごとに足せる権限（役割は「一般」「管理者」）と職員ID（6桁）、利用者の保存は全行を確かめてから書く / s1.5(2026-12-23): 点検・補充の時間の記録（タイマー、中断、研究ID、測定期間、出動件数）。点検者ごとの所要時間は管理者だけが履歴で見られ、集計と匿名CSVは研究IDにする / s1.4(2026-12-16): 管理画面にリンク集・記録の確認と修正（操作ログ・期限更新・貸出）・返却キー変更 / s1.3(2026-12-14): 使用期限を品目ごとに複数登録（入庫で追加・使用で削除） / s1.2(2026-12-14): 利用申請と承認、品目・種別・利用者の一括保存（表で編集） / s1.1(2026-12-14): 点検種別・定期予定を管理画面から編集、記録方式（済チェック）追加 / s1.0(2026-12-11): 初版
+const GAS_VERSION = "s1.7"; // s1.7(2026-12-23): 在庫セット（補充・取り出し・センターへ戻す・点検での照合）。ラベルは手書き / s1.6(2026-12-23): 職種に関係なく利用者ごとに足せる権限（役割は「一般」「管理者」）と職員ID（6桁）、利用者の保存は全行を確かめてから書く / s1.5(2026-12-23): 点検・補充の時間の記録（タイマー、中断、研究ID、測定期間、出動件数）。点検者ごとの所要時間は管理者だけが履歴で見られ、集計と匿名CSVは研究IDにする / s1.4(2026-12-16): 管理画面にリンク集・記録の確認と修正（操作ログ・期限更新・貸出）・返却キー変更 / s1.3(2026-12-14): 使用期限を品目ごとに複数登録（入庫で追加・使用で削除） / s1.2(2026-12-14): 利用申請と承認、品目・種別・利用者の一括保存（表で編集） / s1.1(2026-12-14): 点検種別・定期予定を管理画面から編集、記録方式（済チェック）追加 / s1.0(2026-12-11): 初版
 
 // ---------- シート定義（見出しの並び）。新しい列は末尾に足す ----------
 const SHEETS = {
@@ -13,13 +13,16 @@ const SHEETS = {
   types:    { name: "マスタ_点検種別",   head: ["種別ID", "名称", "頻度", "並び順", "説明", "有効", "記録方式"] },
   items:    { name: "マスタ_品目",       head: ["品目ID", "種別ID", "区分", "品名", "補足", "定数", "点検方法", "期限管理", "使用期限", "期限更新日", "期限更新者", "並び順", "有効", "期限一覧"] },
   schedule: { name: "マスタ_定期予定",   head: ["予定名", "ルール", "説明", "有効"] },
-  records:  { name: "DB_点検記録",       head: ["点検ID", "点検日", "種別ID", "種別名", "点検者", "開始時刻", "保存時刻", "所要秒", "総合判定", "異常件数", "異常項目", "期限切れ件数", "期限切れ見逃し件数", "期限間近件数", "備考", "詳細データ", "送信ID", "最終修正", "中断秒"] },
+  records:  { name: "DB_点検記録",       head: ["点検ID", "点検日", "種別ID", "種別名", "点検者", "開始時刻", "保存時刻", "所要秒", "総合判定", "異常件数", "異常項目", "期限切れ件数", "期限切れ見逃し件数", "期限間近件数", "備考", "詳細データ", "送信ID", "最終修正", "中断秒", "セット確認数", "セットずれ件数"] },
   expiry:   { name: "DB_期限更新",       head: ["日時", "品目ID", "種別ID", "品名", "旧期限", "新期限", "更新者", "理由"] },
   loans:    { name: "DB_貸出",           head: ["貸出ID", "区分", "物品", "番号", "相手先", "貸出日", "貸出者", "返却日", "返却受付者", "付属品確認", "返却経路", "備考", "登録日時"] },
   logs:     { name: "DB_操作ログ",       head: ["日時", "利用者", "操作", "内容"] },
   links:    { name: "マスタ_リンク",     head: ["リンクID", "名称", "URL", "分類", "説明", "並び順", "有効"] },
   timings:  { name: "DB_作業時間",       head: ["記録ID", "作業日", "研究ID", "測定期間", "方法", "区分", "種別ID", "種別名", "開始時刻", "終了時刻", "中断秒", "作業秒", "状態", "送信ID", "登録日時"] },
-  dispatch: { name: "DB_出動件数",       head: ["日付", "出動件数", "更新日時"] }
+  dispatch: { name: "DB_出動件数",       head: ["日付", "出動件数", "更新日時"] },
+  setKinds: { name: "マスタ_セット種別", head: ["セット種別ID", "名称", "棚の箱", "品目ID一覧", "棚の最低数", "目安月数", "知らせる月数", "戻す月数", "説明", "並び順", "有効"] },
+  sets:     { name: "DB_セット",         head: ["セット番号", "セット種別ID", "名称", "期限", "場所", "品目ID", "組んだ人", "登録日時", "更新日時"] },
+  moves:    { name: "DB_セット移動",     head: ["日時", "操作", "セット番号", "名称", "期限", "移動元", "移動先", "操作者", "端末の利用者", "理由", "実際の時刻", "状態", "送信ID"] }
 };
 const RETURN_PARTS = ["バックボード本体", "ヘッドイモビ", "ベルト3本", "頸椎カラー"];
 const TOKEN_DAYS = 30;
@@ -179,7 +182,8 @@ const ACTION_PERM = {
   save_item: "master", save_items: "master", save_type: "master", save_types: "master", save_schedules: "master",
   fetch_table: "records", fetch_expiry_log: "records", save_loans: "records",
   fetch_timings: "research", save_timing_settings: "research", save_dispatch: "research",
-  get_return_key: "qr", rotate_return_key: "qr"
+  get_return_key: "qr", rotate_return_key: "qr",
+  save_set_kinds: "master", save_stock_settings: "master"
 };
 function permsOf_(u, isAdmin) {
   if (isAdmin) return Object.keys(PERMS);
@@ -290,6 +294,12 @@ function doPost(e) {
       case "fetch_timer": return fetchTimer(user);
       case "submit_timing": return submitTiming(req, user);
       case "cancel_timing": return cancelTiming(req, user);
+      case "stock_fetch": return ok({ stock: stockState_() });
+      case "stock_staff": return stockStaff(req, user);
+      case "stock_add": return stockAdd(req, user);
+      case "stock_take": return stockTake(req, user);
+      case "stock_out": return stockOut(req, user);
+      case "stock_rush": return stockRush(req, user);
     }
 
     // ---- ここから先は管理者か、その権限を持つ人のみ ----
@@ -314,6 +324,8 @@ function doPost(e) {
       case "fetch_history_detail": return fetchHistoryDetail(req);
       case "save_timing_settings": return saveTimingSettings(req, user);
       case "save_dispatch": return saveDispatch(req, user);
+      case "save_set_kinds": return saveSetKinds(req, user);
+      case "save_stock_settings": return saveStockSettings(req, user);
     }
     return ng("不明な操作です: " + action, "bad_request");
   } catch (err) {
@@ -489,7 +501,10 @@ function fetchMaster(user) {
   const schedule = readTable("schedule").rows.map(r => ({
     name: String(r["予定名"]), rule: String(r["ルール"]), desc: String(r["説明"] || ""), active: isOn(r["有効"])
   }));
-  return ok({ types: types, items: items, schedule: schedule, user: user, returnParts: RETURN_PARTS, timing: timingSettings_() });
+  // 在庫セットの読み込みに失敗しても、点検は使えるようにする
+  let stock = null;
+  try { stock = stockState_(); } catch (e) { writeLog("system", "在庫セットの読み込み失敗", String(e && e.message || e)); }
+  return ok({ types: types, items: items, schedule: schedule, user: user, returnParts: RETURN_PARTS, timing: timingSettings_(), stock: stock });
 }
 
 // 管理者：品目の追加・変更をまとめて保存（品目IDがあれば更新、なければ新規）
@@ -594,27 +609,35 @@ function updateExpiry(req, user) {
     const t = readTable("items");
     const row = t.rows.find(r => String(r["品目ID"]) === String(req.itemId));
     if (!row) return ng("品目が見つかりません: " + req.itemId);
-    const before = expiryListOf_(row);
-    let list = before.slice();
-    if (op === "add") {
-      if (list.length >= MAX_EXPIRIES) return ng("1つの品目に登録できる期限は" + MAX_EXPIRIES + "件までです");
-      list.push(date);
-    } else if (op === "remove") {
-      const k = list.indexOf(date);
-      if (k >= 0) list.splice(k, 1); // 既に消えている（二重送信など）ときは何もしない
-    } else {
-      list = date ? [date] : [];
-    }
-    list.sort();
-    const oldFirst = before[0] || "", newFirst = list[0] || "";
-    // 1つだけの日付が自動で日付型に変わらないよう、期限一覧の列は文字列書式にしてから書く
-    if (t.map["期限一覧"] !== undefined) t.sheet.getRange(row._row, t.map["期限一覧"] + 1).setNumberFormat("@").setValue(list.join(","));
-    updateByHeader(t, row._row, { "使用期限": newFirst, "期限更新日": todayYmd(), "期限更新者": safe(user.name, 50) });
-    const label = { add: "追加 ", remove: "削除 ", set: "変更 " }[op] + (date || "（なし）");
-    appendByHeader(readTable("expiry"), { "日時": nowStr(), "品目ID": safe(row["品目ID"]), "種別ID": safe(row["種別ID"]), "品名": safe(row["品名"]),
-      "旧期限": oldFirst, "新期限": newFirst, "更新者": safe(user.name, 50), "理由": safe(label + (req.reason ? "（" + req.reason + "）" : ""), 200) });
-    return ok({ itemId: row["品目ID"], expiry: newFirst, expiries: list });
+    const res = changeExpiry_(t, row, op, date, user.name, req.reason);
+    if (res.error) return ng(res.error);
+    return ok({ itemId: row["品目ID"], expiry: res.list[0] || "", expiries: res.list });
   });
+}
+
+// 期限の一覧を書き換えて、履歴（DB_期限更新）に残す。withLock の中で呼ぶ
+function changeExpiry_(t, row, op, date, byName, reason) {
+  const before = expiryListOf_(row);
+  let list = before.slice();
+  if (op === "add") {
+    if (list.length >= MAX_EXPIRIES) return { error: "1つの品目に登録できる期限は" + MAX_EXPIRIES + "件までです" };
+    list.push(date);
+  } else if (op === "remove") {
+    const k = list.indexOf(date);
+    if (k >= 0) list.splice(k, 1); // 既に消えている（二重送信など）ときは何もしない
+  } else {
+    list = date ? [date] : [];
+  }
+  list.sort();
+  const oldFirst = before[0] || "", newFirst = list[0] || "";
+  // 1つだけの日付が自動で日付型に変わらないよう、期限一覧の列は文字列書式にしてから書く
+  if (t.map["期限一覧"] !== undefined) t.sheet.getRange(row._row, t.map["期限一覧"] + 1).setNumberFormat("@").setValue(list.join(","));
+  updateByHeader(t, row._row, { "使用期限": newFirst, "期限更新日": todayYmd(), "期限更新者": safe(byName, 50) });
+  row["期限一覧"] = list.join(","); row["使用期限"] = newFirst;
+  const label = { add: "追加 ", remove: "削除 ", set: "変更 " }[op] + (date || "（なし）");
+  appendByHeader(readTable("expiry"), { "日時": nowStr(), "品目ID": safe(row["品目ID"]), "種別ID": safe(row["種別ID"]), "品名": safe(row["品名"]),
+    "旧期限": oldFirst, "新期限": newFirst, "更新者": safe(byName, 50), "理由": safe(label + (reason ? "（" + reason + "）" : ""), 200) });
+  return { list: list };
 }
 
 // ---------------------------------------------------------------------
@@ -633,6 +656,12 @@ function submitInspection(req, user) {
     const type = readTable("types").rows.find(r => String(r["種別ID"]) === String(p.typeId));
     if (!type) return ng("点検の種類が見つかりません: " + p.typeId);
     const checkOnly = String(type["記録方式"] || "") === "済チェック";
+    // セットの照合を先に反映し、直した後の期限で下の集計をする。ここで失敗しても点検の保存は止めない
+    let setCheck = { checked: 0, fixed: 0 };
+    if (!checkOnly) {
+      try { setCheck = applySetChecks_(p.results, p.typeId, user); }
+      catch (e) { writeLog("system", "セット照合の反映失敗", String(e && e.message || e)); }
+    }
     const items = checkOnly ? [] : readTable("items").rows.filter(r => String(r["種別ID"]) === String(p.typeId) && isOn(r["有効"]));
 
     // 期限の集計は、保存時点のマスタの使用期限と点検日を比べる（研究用：見逃しの数を残す）
@@ -663,7 +692,8 @@ function submitInspection(req, user) {
       "保存時刻": nowStr(), "所要秒": seconds, "中断秒": Math.round(paused / 1000), "総合判定": ngList.length ? "異常あり" : "異常なし",
       "異常件数": ngList.length, "異常項目": safe(ngList.join(" / "), 2000), "期限切れ件数": expired,
       "期限切れ見逃し件数": missed, "期限間近件数": soon, "備考": safe(p.memo, 1000),
-      "詳細データ": safe(JSON.stringify(p.results), 45000), "送信ID": safe(p.clientSubmitId, 80)
+      "詳細データ": safe(JSON.stringify(p.results), 45000), "送信ID": safe(p.clientSubmitId, 80),
+      "セット確認数": setCheck.checked || "", "セットずれ件数": setCheck.checked || setCheck.fixed ? setCheck.fixed : ""
     });
     // 研究用の時間は、氏名のない別の表に研究IDで残す。ここで失敗しても点検の保存は止めない
     if (p.timing && !checkOnly) {
@@ -673,7 +703,7 @@ function submitInspection(req, user) {
     writeLog(user.email, "点検保存", id + " " + type["名称"]);
     if (ngList.length) notifyAdmins("【資機材管理】" + type["名称"] + "点検で異常が報告されました",
       "点検日: " + p.date + "\n点検者: " + user.name + "\n異常項目:\n・" + ngList.join("\n・") + (p.memo ? "\n備考: " + p.memo : ""));
-    return ok({ id: id, expired: expired, missed: missed, soon: soon });
+    return ok({ id: id, expired: expired, missed: missed, soon: soon, setsFixed: setCheck.fixed });
   });
 }
 
@@ -820,7 +850,7 @@ function saveLinks(req, admin) {
 }
 
 // 記録の確認（読み取り専用）。パスワードの列は絶対に返さない
-const VIEWABLE = { logs: "日時", expiry: "日時", loans: "登録日時" };
+const VIEWABLE = { logs: "日時", expiry: "日時", loans: "登録日時", moves: "日時" };
 function fetchTable(req) {
   const key = String(req.table || "");
   if (!VIEWABLE[key]) return ng("見られない表です", "bad_request");
@@ -831,6 +861,7 @@ function fetchTable(req) {
   }).map(r => {
     if (key === "loans") { r["貸出日"] = toYmd(r["貸出日"]); r["返却日"] = toYmd(r["返却日"]); }
     if (key === "expiry") { r["旧期限"] = toYmd(r["旧期限"]); r["新期限"] = toYmd(r["新期限"]); }
+    if (key === "moves") r["期限"] = toYmd(r["期限"]);
     return r;
   }).reverse().slice(0, 1000);
   return ok({ head: SHEETS[key].head, rows: rows });
@@ -1032,5 +1063,273 @@ function saveDispatch(req, admin) {
     });
     writeLog(admin.email, "出動件数保存", list.length + "日分");
     return ok({ saved: list.length });
+  });
+}
+
+// =====================================================================
+// 在庫セット（s1.7）：棚のセットの補充・取り出し・センターへ戻す・点検での照合
+// ・セットは1つずつ番号を持つ。ラベルは手書き（後でプリンターを足すときは、stock_add が返す label をそのまま印刷に渡す）
+// ・点検との連動：セット種別に点検の品目を結び付ける。取り出すと、その品目の「期限一覧」に期限が足され、使うと消える
+// ・だれがしたかは職員IDで確かめ、記録には氏名だけを残す（番号は書かない）
+// ・実際に起きたこと（電波切れ・あとで入力・点検で見つかった分）は、期限が近くても止めずに記録する
+// =====================================================================
+const PLACE_SHELF = "棚", PLACE_IN = "搭載";
+const TRIAL_STAFF_ID = "999999"; // 仮の番号（実在の職員IDではない）。使えるかどうかは管理画面で切り替える
+const OUT_KINDS = { "センターへ戻した": true, "廃棄": true, "取消": true };
+
+function stockSettings_() {
+  let s = {};
+  try { s = JSON.parse(props().getProperty("STOCK_SETTINGS") || "{}"); } catch (e) { s = {}; }
+  return { trialId: s.trialId !== false };
+}
+function saveStockSettings(req, admin) {
+  props().setProperty("STOCK_SETTINGS", JSON.stringify({ trialId: req.trialId !== false }));
+  writeLog(admin.email, "在庫セットの設定", "仮の番号:" + (req.trialId !== false ? "使う" : "使わない"));
+  return ok({ settings: stockSettings_() });
+}
+
+function setNo_(v) { const s = String(v === undefined || v === null ? "" : v).trim(); return /^\d{1,6}$/.test(s) ? s.padStart(4, "0") : ""; }
+function months_(v, def) { return v === "" || v === undefined || v === null || !isFinite(Number(v)) ? def : Number(v); }
+// 月を足す。月末は、その月の最後の日にそろえる（8/31の6か月後は2月の末日）
+function addMonthsYmd_(ymd, n) {
+  const p = ymd.split("-").map(Number), m = p[1] - 1 + n;
+  const last = new Date(Date.UTC(p[0], m + 1, 0)).getUTCDate();
+  return new Date(Date.UTC(p[0], m, Math.min(p[2], last))).toISOString().slice(0, 10);
+}
+
+function kindOf_(r) {
+  return { id: String(r["セット種別ID"]), name: String(r["名称"]), box: String(r["棚の箱"] || ""),
+    itemIds: String(r["品目ID一覧"] || "").split(",").map(x => x.trim()).filter(x => x), min: Number(r["棚の最低数"]) || 0,
+    guide: months_(r["目安月数"], 6), soon: months_(r["知らせる月数"], 2), back: months_(r["戻す月数"], 1),
+    desc: String(r["説明"] || ""), order: Number(r["並び順"]) || 0, active: isOn(r["有効"]) };
+}
+function setOf_(r) {
+  return { no: setNo_(r["セット番号"]), kindId: String(r["セット種別ID"]), name: String(r["名称"]), exp: toYmd(r["期限"]), place: String(r["場所"]), itemId: String(r["品目ID"] || "") };
+}
+// 画面に渡す今の状態（使い終わったセットは返さない）
+function stockState_() {
+  const kinds = readTable("setKinds").rows.map(kindOf_).sort((a, b) => a.order - b.order);
+  if (!kinds.length) return { kinds: [], sets: [], waiting: [], places: {}, settings: stockSettings_() };
+  const sets = readTable("sets").rows.map(setOf_).filter(x => x.place === PLACE_SHELF || x.place === PLACE_IN)
+    .sort((a, b) => a.exp === b.exp ? (a.no < b.no ? -1 : 1) : (a.exp < b.exp ? -1 : 1));
+  const waiting = readTable("moves").rows.filter(r => String(r["状態"]) === "未入力").map(r => ({ id: String(r["送信ID"]), at: timeText_(r["実際の時刻"]) }));
+  // 入れる場所の名前（在庫の画面は、点検のマスタを読まずに動けるようにする）
+  const places = {}, types = readTable("types").rows, items = readTable("items").rows;
+  const wanted = kinds.reduce((a, k) => a.concat(k.itemIds), sets.map(x => x.itemId));
+  items.filter(r => wanted.indexOf(String(r["品目ID"])) >= 0).forEach(r => {
+    const ty = types.find(t => String(t["種別ID"]) === String(r["種別ID"]));
+    places[String(r["品目ID"])] = { name: (ty ? String(ty["名称"]) + "／" : "") + String(r["品名"]), qty: Number(r["定数"]) || 0 };
+  });
+  return { kinds: kinds, sets: sets, waiting: waiting, places: places, settings: stockSettings_() };
+}
+function timeText_(v) { return v instanceof Date ? Utilities.formatDate(v, TZ, "yyyy-MM-dd HH:mm") : String(v || ""); }
+
+// 職員ID → 操作した人の氏名。有効な利用者だけを探す。見つからなければ空
+function staffName_(staffId, user) {
+  const id = String(staffId || "");
+  if (!validStaffId(id)) return "";
+  const u = readTable("users").rows.find(r => isOn(r["有効"]) && staffIdOf_(r) === id);
+  if (u) return String(u["氏名"]);
+  return id === TRIAL_STAFF_ID && stockSettings_().trialId ? user.name + "（仮の番号）" : "";
+}
+function stockStaff(req, user) {
+  const name = staffName_(req.staffId, user);
+  return name ? ok({ name: name }) : ng("この番号は登録されていません。もう一度入れてください。", "staff");
+}
+// 電波切れで端末にたまっていた分は、番号が合わなくても捨てずに残す（取り出した事実を失わないため）
+function operator_(req, user) {
+  return staffName_(req.staffId, user) || (req.offline ? user.name + "（職員IDを確認できず）" : "");
+}
+
+function sameSend_(moves, id) { return id ? moves.rows.find(r => String(r["送信ID"]) === String(id)) : null; }
+function addMove_(moves, user, op, set, from, to, by, extra) {
+  appendByHeader(moves, Object.assign({ "日時": nowStr(), "操作": op, "セット番号": set ? "'" + set.no : "", "名称": set ? safe(set.name, 100) : "", "期限": set ? set.exp : "",
+    "移動元": safe(from, 100), "移動先": safe(to, 100), "操作者": safe(by, 80), "端末の利用者": safe(user.name, 50) }, extra || {}));
+}
+function placeName_(items, itemId) {
+  const it = items.rows.find(r => String(r["品目ID"]) === String(itemId));
+  if (!it) return PLACE_IN;
+  const ty = readTable("types").rows.find(r => String(r["種別ID"]) === String(it["種別ID"]));
+  return (ty ? String(ty["名称"]) + "／" : "") + String(it["品名"]);
+}
+// セットの場所を変え、点検の品目の期限一覧にも反映する。withLock の中で呼ぶ
+function moveSet_(sets, items, row, place, itemId, byName) {
+  const set = setOf_(row);
+  const find = id => items.rows.find(r => String(r["品目ID"]) === String(id));
+  if (set.place === PLACE_IN && find(set.itemId)) changeExpiry_(items, find(set.itemId), "remove", set.exp, byName, "セット" + set.no + " " + place);
+  if (place === PLACE_IN && find(itemId)) changeExpiry_(items, find(itemId), "add", set.exp, byName, "セット" + set.no + " 取り出し");
+  const data = { "場所": place, "品目ID": place === PLACE_IN ? safe(itemId) : "", "更新日時": nowStr() };
+  updateByHeader(sets, row._row, data);
+  Object.assign(row, data);
+}
+
+// 補充：番号を決めて棚に登録し、手書きする内容を返す
+function stockAdd(req, user) {
+  const exp = String(req.exp || "");
+  if (!isYmd(exp) || addMonthsYmd_(exp.slice(0, 7) + "-01", 0).slice(0, 7) !== exp.slice(0, 7)) return ng("期限の日付が正しくありません");
+  return withLock(() => {
+    const moves = readTable("moves"), sets = readTable("sets");
+    const kindRow = readTable("setKinds").rows.find(r => String(r["セット種別ID"]) === String(req.kindId));
+    if (!kindRow || !isOn(kindRow["有効"])) return ng("セットの種類が見つかりません。画面を読み直してください。");
+    const kind = kindOf_(kindRow);
+    const labelOf = set => ({ no: set.no, name: set.name, box: kind.box, exp: set.exp, made: todayYmd() });
+    // 送り直しのときは、前に決めた番号をもう一度返す（同じセットに番号が2つ付かないように）
+    const sent = sameSend_(moves, req.sendId);
+    if (sent) {
+      const old = sets.rows.map(setOf_).find(x => x.no === setNo_(sent["セット番号"]));
+      return ok({ label: labelOf(old), duplicate: true, stock: stockState_() });
+    }
+    const by = operator_(req, user);
+    if (!by) return ng("職員IDを確認できませんでした。もう一度入れてください。", "staff");
+    const today = todayYmd();
+    if (exp < today) return ng("期限が切れています。中身を取り替えてください。");
+    if (exp < addMonthsYmd_(today, kind.back)) return ng("残り" + kind.back + "か月を切っているので登録できません。期限の長い物に取り替えてください。");
+    const isShort = exp < addMonthsYmd_(today, kind.guide);
+    if (isShort && !String(req.reason || "").trim()) return ng("残り" + kind.guide + "か月より短いときは、理由を選んでください。");
+    const no = String(sets.rows.reduce((m, r) => Math.max(m, Number(setNo_(r["セット番号"])) || 0), 0) + 1).padStart(4, "0");
+    const set = { no: no, name: kind.name, exp: exp };
+    appendByHeader(sets, { "セット番号": "'" + no, "セット種別ID": safe(kind.id), "名称": safe(kind.name, 100), "期限": exp, "場所": PLACE_SHELF,
+      "組んだ人": safe(by, 80), "登録日時": nowStr(), "更新日時": nowStr() });
+    addMove_(moves, user, "補充", set, "", PLACE_SHELF, by, { "理由": isShort ? safe(req.reason, 100) : "", "送信ID": safe(req.sendId, 80) });
+    return ok({ label: labelOf(set), stock: stockState_() });
+  });
+}
+
+// 取り出し：棚のセットを、点検の品目（バッグやヘリ）に入れる。usedNo は代わりに使ったセット
+function stockTake(req, user) {
+  return withLock(() => {
+    const moves = readTable("moves"), sets = readTable("sets"), items = readTable("items");
+    if (sameSend_(moves, req.sendId)) return ok({ duplicate: true, stock: stockState_() });
+    const by = operator_(req, user);
+    if (!by) return ng("職員IDを確認できませんでした。もう一度入れてください。", "staff");
+    const row = sets.rows.find(r => setNo_(r["セット番号"]) === setNo_(req.no) && setNo_(req.no));
+    if (!row) return ng("セット " + req.no + " が見つかりません");
+    const set = setOf_(row);
+    if (set.place !== PLACE_SHELF) {
+      if (!req.offline) return ng("セット " + set.no + " は棚にありません（今の記録：" + set.place + "）。番号をもう一度見てください。");
+      // 電波が戻る前に、別の人がこのセットを動かしていた。場所は変えず、取り出したという記録は残す
+      addMove_(moves, user, "取り出し", set, "", placeName_(items, req.itemId), by, { "理由": "別の記録と重なった", "実際の時刻": safe(req.at, 20), "状態": "反映できず", "送信ID": safe(req.sendId, 80) });
+      return ng("セット " + set.no + " は、先に別の記録がありました。次の点検で番号を確かめてください。");
+    }
+    const kindRow = readTable("setKinds").rows.find(r => String(r["セット種別ID"]) === set.kindId);
+    const kind = kindRow ? kindOf_(kindRow) : { itemIds: [], back: 1 };
+    if (kind.itemIds.indexOf(String(req.itemId)) < 0) return ng("入れる場所が正しくありません。画面を読み直してください。");
+    const done = req.offline || req.waitingId; // もう取り出した後の入力
+    if (!done && set.exp < addMonthsYmd_(todayYmd(), kind.back)) return ng("セット " + set.no + " は残り" + kind.back + "か月を切っています。箱に戻して、別の番号を取ってください。");
+    const used = req.usedNo ? sets.rows.find(r => setNo_(r["セット番号"]) === setNo_(req.usedNo)) : null;
+    if (used && setOf_(used).place === PLACE_IN && setOf_(used).itemId === String(req.itemId)) {
+      const from = placeName_(items, req.itemId);
+      moveSet_(sets, items, used, "使用済み", "", by);
+      addMove_(moves, user, "使用", setOf_(used), from, "使用済み", by);
+    }
+    moveSet_(sets, items, row, PLACE_IN, req.itemId, by);
+    const wait = req.waitingId ? sameSend_(moves, req.waitingId) : null;
+    const at = wait ? timeText_(wait["実際の時刻"]) : (req.offline && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(String(req.at || "")) ? req.at : "");
+    addMove_(moves, user, "取り出し", set, PLACE_SHELF, placeName_(items, req.itemId), by,
+      { "理由": safe(req.reason, 100), "実際の時刻": at, "状態": wait ? "あとで入力した" : "", "送信ID": safe(req.sendId, 80) });
+    if (wait) updateByHeader(moves, wait._row, { "状態": "入力済み" });
+    return ok({ stock: stockState_() });
+  });
+}
+
+// 急ぐ出動：時刻だけを残す。close のときは「取り出していなかった」として閉じる
+function stockRush(req, user) {
+  return withLock(() => {
+    const moves = readTable("moves"), old = sameSend_(moves, req.sendId);
+    if (req.close) {
+      if (old && String(old["状態"]) === "未入力") updateByHeader(moves, old._row, { "状態": "取り出しなし", "操作者": safe(user.name, 50) });
+    } else if (!old) {
+      if (!String(req.sendId || "") || !/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(String(req.at || ""))) return ng("時刻が正しくありません");
+      addMove_(moves, user, "急ぎの取り出し", null, PLACE_SHELF, "", "", { "実際の時刻": req.at, "状態": "未入力", "送信ID": safe(req.sendId, 80) });
+    }
+    return ok({ stock: stockState_() });
+  });
+}
+
+// 棚のセットをなくす：センターへ戻した／廃棄／取消（登録のまちがい）
+function stockOut(req, user) {
+  const kind = String(req.kind || "");
+  if (!OUT_KINDS[kind]) return ng("操作が正しくありません");
+  return withLock(() => {
+    const moves = readTable("moves"), sets = readTable("sets");
+    if (sameSend_(moves, req.sendId)) return ok({ duplicate: true, stock: stockState_() });
+    const by = operator_(req, user);
+    if (!by) return ng("職員IDを確認できませんでした。もう一度入れてください。", "staff");
+    const row = sets.rows.find(r => setNo_(r["セット番号"]) === setNo_(req.no) && setNo_(req.no));
+    if (!row || setOf_(row).place !== PLACE_SHELF) return ng("セット " + req.no + " は棚にありません。画面を読み直してください。");
+    const set = setOf_(row);
+    moveSet_(sets, { rows: [] }, row, kind, "", by);
+    addMove_(moves, user, kind, set, PLACE_SHELF, kind, by, { "理由": safe(req.reason, 100), "送信ID": safe(req.sendId, 80) });
+    return ok({ stock: stockState_() });
+  });
+}
+
+// 点検での照合を反映する。results[].sets = { ok:[番号], gone:[{no, why}], extra:[番号] }。withLock の中で呼ぶ
+// ずれ＝記録にあるのに無かった数＋記録に無いのに入っていた数（研究の「記入漏れ」に使う）
+function applySetChecks_(results, typeId, user) {
+  const out = { checked: 0, fixed: 0 };
+  const targets = results.filter(x => x.sets && typeof x.sets === "object");
+  if (!targets.length) return out;
+  const sets = readTable("sets"), items = readTable("items"), moves = readTable("moves");
+  const find = no => sets.rows.find(r => setNo_(r["セット番号"]) === setNo_(no) && setNo_(no));
+  const list = v => Array.isArray(v) ? v.slice(0, 50) : [];
+  targets.forEach(x => {
+    const item = items.rows.find(r => String(r["品目ID"]) === String(x.itemId) && String(r["種別ID"]) === String(typeId));
+    if (!item) return;
+    const itemId = String(item["品目ID"]), place = placeName_(items, itemId);
+    out.checked += list(x.sets.ok).length + list(x.sets.gone).length;
+    list(x.sets.gone).forEach(g => {
+      const row = find(g.no);
+      // 点検中に別の人が直していたら、何もしない
+      if (!row || setOf_(row).place !== PLACE_IN || setOf_(row).itemId !== itemId) return;
+      const to = g.why === "使った" ? "使用済み" : "不明";
+      moveSet_(sets, items, row, to, "", user.name);
+      addMove_(moves, user, "点検で修正", setOf_(row), place, to, user.name, { "理由": "記録にあるが、入っていなかった" });
+      out.fixed++;
+    });
+    list(x.sets.extra).forEach(no => {
+      const found = find(no);
+      if (found && setOf_(found).place === PLACE_IN && setOf_(found).itemId === itemId) return;
+      out.fixed++;
+      // 種類の違う番号は書きまちがいのおそれがあるので、場所は動かさず記録だけ残す
+      const kind = found && readTable("setKinds").rows.map(kindOf_).find(k => k.id === setOf_(found).kindId);
+      const row = kind && kind.itemIds.indexOf(itemId) >= 0 ? found : null;
+      if (!row) { addMove_(moves, user, "点検で修正", { no: setNo_(no) || String(no).slice(0, 6), name: "", exp: "" }, "", place, user.name, { "理由": found ? "種類の違う番号が入っていた" : "登録のない番号が入っていた" }); return; }
+      const cur = setOf_(row), from = cur.place === PLACE_IN ? placeName_(items, cur.itemId) : cur.place;
+      moveSet_(sets, items, row, PLACE_IN, itemId, user.name);
+      addMove_(moves, user, "点検で修正", setOf_(row), from, place, user.name, { "理由": "記録にないが、入っていた" });
+    });
+  });
+  return out;
+}
+
+// セットの種類をまとめて保存。結び付けた品目は、期限が点検に出るよう「期限管理」を付ける
+function saveSetKinds(req, admin) {
+  const list = Array.isArray(req.list) ? req.list : [];
+  if (!list.length) return ng("保存する行がありません");
+  return withLock(() => {
+    const t = readTable("setKinds"), items = readTable("items");
+    for (let k = 0; k < list.length; k++) {
+      const x = list[k], n = (list.length > 1 ? (k + 1) + "行目：" : "");
+      if (!String(x.name || "").trim() || !String(x.box || "").trim()) return ng(n + "名前と棚の箱を入れてください");
+      const m = [x.guide, x.soon, x.back].map(Number);
+      if (m.some(v => !isFinite(v) || v < 0 || v > 60 || v % 1) || m[1] < m[2] || m[0] < m[1]) return ng(n + "月数は「目安 ≧ 知らせる ≧ 戻す」になるように、整数で入れてください");
+      const ids = Array.isArray(x.itemIds) ? x.itemIds : [];
+      if (x.active !== false && !ids.length) return ng(n + "入れる場所（点検の品目）を1つ以上選んでください");
+      if (ids.some(id => !items.rows.some(r => String(r["品目ID"]) === String(id)))) return ng(n + "点検の品目が見つかりません");
+    }
+    list.forEach((x, k) => {
+      const data = { "名称": safe(x.name, 100), "棚の箱": "'" + String(x.box).trim().slice(0, 10) /* 「1-2」が日付に変わらないよう文字で保存 */, "品目ID一覧": safe((x.itemIds || []).join(","), 1000), "棚の最低数": Number(x.min) || 0,
+        "目安月数": Number(x.guide), "知らせる月数": Number(x.soon), "戻す月数": Number(x.back), "説明": safe(x.desc, 300), "並び順": Number(x.order) || k + 1, "有効": x.active === false ? "" : "○" };
+      const row = x.id ? t.rows.find(r => String(r["セット種別ID"]) === String(x.id)) : null;
+      if (row) updateByHeader(t, row._row, data);
+      else appendByHeader(t, Object.assign({ "セット種別ID": "SK" + Utilities.getUuid().slice(0, 8) }, data));
+      (x.itemIds || []).forEach(id => {
+        const it = items.rows.find(r => String(r["品目ID"]) === String(id));
+        if (it && !isOn(it["期限管理"])) { updateByHeader(items, it._row, { "期限管理": "○" }); it["期限管理"] = "○"; }
+      });
+      writeLog(admin.email, "セットの種類を保存", (x.id || "新規") + " " + String(x.name).slice(0, 50));
+    });
+    return ok({ stock: stockState_() });
   });
 }

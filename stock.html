@@ -1,0 +1,388 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f172a">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-180.png">
+<title>在庫セット</title>
+<style>
+/* 色は index.html とそろえる */
+:root { --bg:#0f172a; --card:#1e293b; --line:#334155; --text:#f8fafc; --sub:#cbd5e1; --accent:#38bdf8; --bar:#020617; --input:#0b1222; --btn:#334155; --ng:#ef4444; --msgerr:#450a0a; --msginfo:#082f49; --msgwarn:#422006; --warn:#f59e0b; --msgok:#052e16; --ok:#22c55e; }
+body.light { --bg:#ffffff; --card:#f1f5f9; --line:#94a3b8; --text:#0f172a; --sub:#334155; --accent:#0369a1; --bar:#e2e8f0; --input:#ffffff; --btn:#e2e8f0; --ng:#b91c1c; --msgerr:#fee2e2; --msginfo:#e0f2fe; --msgwarn:#fff1d6; --warn:#b45309; --msgok:#dcfce7; --ok:#15803d; }
+* { box-sizing:border-box; }
+body { margin:0; background:var(--bg); color:var(--text); font-family:-apple-system,"Hiragino Sans","Noto Sans JP",sans-serif; font-size:17px; line-height:1.5; padding-bottom:calc(24px + env(safe-area-inset-bottom)); }
+header { position:sticky; top:0; z-index:5; background:var(--bar); padding:10px 14px; padding-top:calc(10px + env(safe-area-inset-top)); display:flex; align-items:center; gap:10px; border-bottom:1px solid var(--line); }
+header h1 { font-size:18px; margin:0; flex:1; }
+#sync { font-size:13px; color:var(--sub); }
+main { padding:12px; max-width:720px; margin:0 auto; }
+h2 { font-size:19px; margin:8px 0; }
+h3 { font-size:16px; color:var(--accent); margin:22px 0 4px; }
+p { margin:6px 0; }
+button, .btn { min-height:48px; padding:10px 16px; font-size:17px; font-family:inherit; border-radius:10px; border:1px solid var(--line); background:var(--btn); color:var(--text); cursor:pointer; text-decoration:none; }
+button.primary { background:#0369a1; border-color:#0369a1; color:#fff; font-weight:bold; }
+button.wide { width:100%; margin-top:10px; }
+button.act { width:100%; min-height:76px; font-size:21px; font-weight:bold; }
+button:disabled { opacity:.5; }
+a { color:var(--accent); }
+label { display:block; margin:12px 0 4px; color:var(--sub); }
+input { width:100%; min-height:48px; font-size:17px; padding:10px; border-radius:10px; border:1px solid var(--line); background:var(--input); color:var(--text); }
+input.digits { font-size:30px; min-height:64px; letter-spacing:.12em; text-align:center; font-variant-numeric:tabular-nums; }
+.muted { color:var(--sub); font-size:14px; }
+.hidden { display:none !important; }
+.msg { padding:12px; border-radius:10px; margin:0 0 12px; background:var(--msginfo); border:1px solid var(--accent); }
+.msg.err { background:var(--msgerr); border-color:var(--ng); }
+.msg.warn { background:var(--msgwarn); border-color:var(--warn); }
+.msg.ok { background:var(--msgok); border-color:var(--ok); }
+.acts { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin:12px 0; }
+.li { display:flex; justify-content:space-between; align-items:center; gap:10px; min-height:58px; padding:8px 0; border-bottom:1px solid var(--line); }
+.li > :last-child { flex:none; }
+.li .muted { display:block; }
+.choice { display:flex; width:100%; justify-content:space-between; align-items:center; gap:10px; text-align:left; margin-top:8px; min-height:60px; }
+.choice .muted { display:block; }
+.nums { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:8px; margin-top:8px; }
+.nums button { line-height:1.3; }
+.nums b { display:block; font-size:22px; }
+.sel { outline:3px solid var(--accent); outline-offset:-1px; }
+/* 取り出すセットと、手書きする内容：棚の前で離れて見ても読める大きさ */
+.big { border:2px solid var(--accent); border-radius:14px; background:var(--card); padding:14px; margin:12px 0; text-align:center; }
+.big .no { font-size:60px; line-height:1.1; font-weight:bold; font-variant-numeric:tabular-nums; }
+.tag { background:#fff; color:#000; border:3px solid #000; border-radius:8px; padding:14px 16px; margin:12px auto; max-width:440px; }
+.tag dl { margin:0; display:grid; grid-template-columns:auto 1fr; gap:4px 14px; align-items:baseline; }
+.tag dt { font-size:14px; white-space:nowrap; } .tag dd { margin:0; font-size:22px; font-weight:bold; overflow-wrap:anywhere; }
+.tag dd.xl { font-size:44px; line-height:1.15; font-variant-numeric:tabular-nums; }
+.tag dd.lg { font-size:32px; line-height:1.2; font-variant-numeric:tabular-nums; }
+@media (max-width:420px) { .tag dd.xl { font-size:38px; } .tag dd.lg { font-size:26px; } }
+</style>
+</head>
+<body>
+<header><h1>📦 在庫セット</h1><span id="sync"></span><a href="index.html">点検へ</a></header>
+<main>
+  <div id="msg" role="status"></div>
+  <form id="login" class="hidden" onsubmit="doLogin(event)">
+    <p>資機材管理アプリと同じメールアドレスとパスワードでログインしてください。</p>
+    <label for="email">メールアドレス</label><input id="email" type="email" autocomplete="username" required>
+    <label for="pass">パスワード</label><input id="pass" type="password" autocomplete="current-password" required>
+    <button class="primary wide">ログイン</button>
+  </form>
+  <div id="app"></div>
+</main>
+<script src="config.js"></script>
+<script src="api.js"></script>
+<script>
+// =====================================================================
+// 棚の在庫セット：補充・取り出し・センターへ戻す
+// ・だれが操作したかは、毎回 職員ID で確かめる（端末のログインとは別。棚の端末は何人もで使うため）
+// ・取り出しと「急いで取り出す」は、電波がなくても端末に残して後で送る
+// ・補充は番号をサーバで決めるので、電波が必要
+// =====================================================================
+const $ = id => document.getElementById(id);
+const STOCK_KEY = "shizai_stock";
+const SHORT_REASONS = ["センターの在庫にこれしかない", "すぐに使う予定がある", "そのほか"];
+const OTHER_REASONS = ["箱の中で先に手に取った", "表示された番号が見つからない", "そのほか"];
+let stock = null;   // { kinds, sets, waiting, places, settings }
+let flow = null;    // 進めている操作 { op, step, staffId, name, ... }。null のときは最初の画面
+let busy = false;
+
+function readJson(k) { try { return JSON.parse(localStorage.getItem(k) || "null"); } catch (e) { return null; } }
+function message(text, kind) { $("msg").innerHTML = text ? `<div class="msg ${kind || ""}">${esc(text)}</div>` : ""; if (text) window.scrollTo(0, 0); }
+function setStock(s) { if (s) { stock = s; localStorage.setItem(STOCK_KEY, JSON.stringify(s)); } }
+function nowText() { const d = new Date(); return localYmd(d) + " " + d.toTimeString().slice(0, 5); }
+
+// ---------- 期限 ----------
+// 月を足す。月末は、その月の最後の日にそろえる（サーバの addMonthsYmd_ と同じ数え方）
+function addMonths(ymd, n) {
+  const p = ymd.split("-").map(Number), last = new Date(p[0], p[1] + n, 0).getDate();
+  return localYmd(new Date(p[0], p[1] - 1 + n, Math.min(p[2], last)));
+}
+function jp(ymd) { return ymd ? ymd.replace(/-/g, "/") : ""; }
+// 数字だけの入力を日付にする。6けた（年月だけの表示）は、その月の最後の日とみなす
+function parseExp(v) {
+  const s = String(v).replace(/[０-９]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)).replace(/\D/g, "");
+  if (s.length !== 6 && s.length !== 8) return "";
+  const y = Number(s.slice(0, 4)), m = Number(s.slice(4, 6)), last = new Date(y, m, 0).getDate();
+  const d = s.length === 8 ? Number(s.slice(6)) : last;
+  if (y < 2020 || y > 2099 || m < 1 || m > 12 || d < 1 || d > last) return "";
+  return y + "-" + String(m).padStart(2, "0") + "-" + String(d).padStart(2, "0");
+}
+const kindOf = id => stock.kinds.find(k => k.id === id) || { id: id, name: "", box: "", itemIds: [], soon: 2, back: 1, guide: 6, min: 0 };
+const placeOf = id => (stock.places[id] || {}).name || "";
+function expState(set) {
+  const t = localYmd(), k = kindOf(set.kindId);
+  if (set.exp < t) return "exp";
+  if (set.exp < addMonths(t, k.back)) return "back";
+  return set.exp < addMonths(t, k.soon) ? "soon" : "ok";
+}
+const shelfOf = kindId => stock.sets.filter(x => x.place === "棚" && (!kindId || x.kindId === kindId));
+const usable = kindId => shelfOf(kindId).filter(x => ["ok", "soon"].indexOf(expState(x)) >= 0); // サーバが期限の早い順に並べている
+const insideOf = itemId => stock.sets.filter(x => x.place === "搭載" && x.itemId === itemId);
+
+// ---------- 最初の画面 ----------
+function drawHome() {
+  if (!stock.kinds.some(k => k.active)) {
+    $("app").innerHTML = '<p>セットの種類がまだ登録されていません。</p><p class="muted">「点検内容の編集」ができる人が、点検アプリの「管理 → セットの種類」で登録すると使えます。</p>';
+    return;
+  }
+  const back = shelfOf().filter(x => ["exp", "back"].indexOf(expState(x)) >= 0), soon = shelfOf().filter(x => expState(x) === "soon");
+  const inside = stock.sets.filter(x => x.place === "搭載" && expState(x) !== "ok");
+  const line = (x, note, btn) => `<div class="li"><span><b>${esc(x.no)}</b> ${esc(x.name)}<span class="muted">${esc(note)}　期限 ${esc(jp(x.exp))}</span></span>${btn || "<span></span>"}</div>`;
+  const out = x => `<button onclick="begin('out',{no:'${esc(x.no)}'})">${expState(x) === "exp" ? "廃棄する" : "センターへ戻す"}</button>`;
+  $("app").innerHTML =
+    stock.waiting.map(w => `<div class="msg err"><b>${esc(w.at.slice(5).replace("-", "/"))} の取り出しが、まだ入力されていません</b><div class="acts" style="margin-bottom:0"><button class="primary" onclick="begin('take',{waitingId:'${esc(w.id)}'})">入力する</button><button onclick="closeWait('${esc(w.id)}')">取り出していなかった</button></div></div>`).join("") +
+    `<div class="acts"><button class="act primary" onclick="begin('take')">取り出す</button><button class="act primary" onclick="begin('add')">補充する</button></div>
+    <button class="wide" style="margin-top:0" onclick="rush()">急いで取り出す（時刻だけ残して、あとで入力）</button>` +
+    (back.length ? `<h3>棚から出すセット</h3>${back.map(x => line(x, "箱 " + kindOf(x.kindId).box, out(x))).join("")}` : "") +
+    (soon.length ? `<h3>期限が近いセット（先に使う）</h3>${soon.map(x => line(x, "箱 " + kindOf(x.kindId).box)).join("")}` : "") +
+    (inside.length ? `<h3>バッグやヘリの中で、入れ替えるセット</h3>${inside.map(x => line(x, placeOf(x.itemId), `<button onclick="begin('take',{kindId:'${esc(x.kindId)}',itemId:'${esc(x.itemId)}'})">入れ替える</button>`)).join("")}` : "") +
+    `<h3>棚の在庫</h3>` + stock.kinds.filter(k => k.active || shelfOf(k.id).length).map(k => {
+      const n = shelfOf(k.id).length, few = n < k.min;
+      return `<div class="li"><span>箱 ${esc(k.box)}　${esc(k.name)}<span class="muted">${n ? "番号 " + shelfOf(k.id).map(x => esc(x.no)).join("、") : "ありません"}</span></span><span style="${few ? "color:var(--ng);font-weight:bold" : ""}">${n}個${few ? `（最低 ${k.min}個）` : ""}</span></div>`;
+    }).join("") + `<button class="wide" onclick="begin('out')">登録のまちがいを直す・棚から出す</button>`;
+}
+
+// ---------- 操作の進行 ----------
+const TITLES = { add: "補充する", take: "取り出す", out: "棚から出す" };
+function begin(op, preset) {
+  message("");
+  // 送信IDは操作ごとに1つ。電波が切れて送り直しても、二重に登録されない
+  flow = Object.assign({ op: op, step: "staff", sendId: newSubmitId(), staffId: "", name: "" }, preset || {});
+  draw();
+}
+function quit() { flow = null; message(""); draw(); refresh(); }
+function to(step, data) { Object.assign(flow, data || {}); flow.step = step; message(""); draw(); window.scrollTo(0, 0); }
+
+function draw() {
+  if (!stock) return;
+  if (!flow) { drawHome(); return; }
+  const f = flow, back = f.step === "tag" ? "" : '<button class="wide" onclick="quit()">やめる</button>';
+  $("app").innerHTML = `<h2>${TITLES[f.op]}${f.name ? `<span class="muted">　${esc(f.name)}</span>` : ""}</h2>` + STEPS[f.step](f) + back;
+  const el = $("focus"); if (el) el.focus();
+}
+
+const STEPS = {
+  staff: () => `<label for="focus">職員ID（6けたの数字）</label>
+    <input id="focus" class="digits" inputmode="numeric" maxlength="6" autocomplete="off" oninput="staffInput(this)">
+    ${stock.settings.trialId ? '<p class="muted">ためすときは 999999 を入れてください。</p>' : ""}`,
+  name: f => `<div class="big"><div class="muted">操作する人</div><div style="font-size:30px;font-weight:bold">${esc(f.name)}</div></div>
+    <button class="primary wide" onclick="afterStaff()">はい、私です</button><button class="wide" onclick="to('staff',{staffId:'',name:''})">ちがう（入れ直す）</button>`,
+  kind: f => `<p>どのセットですか</p>` + stock.kinds.filter(k => k.active).map(k => {
+    const n = usable(k.id).length;
+    return `<button class="choice" onclick="pickKind('${esc(k.id)}')" ${f.op === "take" && !n ? "disabled" : ""}><span>${esc(k.name)}<span class="muted">箱 ${esc(k.box)}</span></span><span>${f.op === "take" ? (n ? "使える物 " + n + "個" : "棚にありません") : "棚に " + shelfOf(k.id).length + "個"}</span></button>`;
+  }).join(""),
+
+  // --- 補充 ---
+  exp: f => {
+    const k = kindOf(f.kindId);
+    return `<p><b>${esc(k.name)}</b></p>${k.desc ? `<div class="msg">${esc(k.desc)}</div>` : ""}
+      <label for="focus">中身のうち、<b>一番早い期限</b>を数字だけで入れてください</label>
+      <input id="focus" class="digits" inputmode="numeric" maxlength="8" autocomplete="off" placeholder="20270831" value="${esc(f.expText || "")}" oninput="expInput(this.value)">
+      <p class="muted">例：2027年8月31日 → 20270831。年と月だけの表示なら 202708（その月の最後の日とみなします）</p><div id="expNote"></div>`;
+  },
+  // ここが「ラベルの内容」を出す唯一の場所。プリンターを足すときは、同じ f.tag を印刷に渡す
+  tag: f => `<p><b>この内容をラベルに手書きして、セットに貼ってください</b></p>
+    <div class="tag"><dl><dt>番号</dt><dd class="xl">${esc(f.tag.no)}</dd><dt>期限</dt><dd class="lg">${esc(jp(f.tag.exp))}</dd>
+      <dt>セット</dt><dd>${esc(f.tag.name)}</dd><dt>箱</dt><dd>${esc(f.tag.box)}</dd><dt>作った日</dt><dd>${esc(jp(f.tag.made))}</dd></dl></div>
+    <p>貼ったら、<b>箱 ${esc(f.tag.box)}</b> に入れてください。</p>
+    <button class="primary wide" onclick="quit()">書いて貼り、箱に入れました</button><button class="wide" onclick="again()">続けて、もう1つ補充する</button>`,
+
+  // --- 取り出し ---
+  place: f => `<p>どこに入れますか</p>` + kindOf(f.kindId).itemIds.map(id => `<button class="choice" onclick="pickPlace('${esc(id)}')"><span>${esc(placeOf(id))}</span><span class="muted">今 ${insideOf(id).length}個${(stock.places[id] || {}).qty ? "／定数 " + stock.places[id].qty : ""}</span></button>`).join(""),
+  pick: f => {
+    const s = stock.sets.find(x => x.no === f.no), done = f.waitingId;
+    return `<div class="big"><div>箱 <b style="font-size:26px">${esc(kindOf(f.kindId).box)}</b> から、この番号${done ? "を取りましたか" : "を取ってください"}</div><div class="no">${esc(f.no)}</div><div>${esc(s.name)}<br>期限 ${esc(jp(s.exp))}（${done ? "今、" : ""}棚で一番早い）</div></div>
+      <button class="primary wide" onclick="took('${esc(f.no)}','')">この番号を取った</button><button class="wide" onclick="to('other',{otherNo:''})">別の番号を取った</button>`;
+  },
+  other: f => `<p>取った番号を選んでください</p><div class="nums">${(f.waitingId ? shelfOf(f.kindId) : usable(f.kindId)).filter(x => x.no !== f.no).map(x => `<button class="${f.otherNo === x.no ? "sel" : ""}" onclick="to('other',{otherNo:'${esc(x.no)}'})"><b>${esc(x.no)}</b>${esc(jp(x.exp))}</button>`).join("") || '<p class="muted">ほかに使えるセットはありません</p>'}</div>
+    ${f.otherNo ? `<p style="margin-top:16px">理由を選んでください</p>${OTHER_REASONS.map(r => `<button class="choice" onclick="took('${esc(f.otherNo)}','${r}')">${r}</button>`).join("")}` : ""}
+    <button class="wide" onclick="to('pick')">戻る</button>`,
+  used: f => `<p><b>${esc(placeOf(f.itemId))}</b> で使ったセットはどれですか</p><div class="nums">${insideOf(f.itemId).map(x => `<button onclick="sendTake('${esc(x.no)}')"><b>${esc(x.no)}</b>${esc(jp(x.exp))}</button>`).join("")}</div>
+    <button class="wide" onclick="sendTake('')">わからない・使っていない</button><p class="muted">わからないときは、次の点検で確かめます。</p>`,
+
+  // --- 棚から出す ---
+  which: () => `<p>どのセットですか</p><div class="nums">${shelfOf().map(x => `<button onclick="to('how',{no:'${esc(x.no)}'})"><b>${esc(x.no)}</b>${esc(x.name)}<br>${esc(jp(x.exp))}</button>`).join("") || '<p class="muted">棚にセットはありません</p>'}</div>`,
+  how: f => {
+    const s = stock.sets.find(x => x.no === f.no), expired = expState(s) === "exp";
+    return `<div class="big"><div class="no">${esc(s.no)}</div><div>${esc(s.name)}<br>箱 ${esc(kindOf(s.kindId).box)}　期限 ${esc(jp(s.exp))}</div></div>
+      ${expired ? '<div class="msg err">期限が切れています。センターへは戻さないでください。</div>' : '<button class="primary wide" onclick="sendOut(\'センターへ戻した\')">センターへ戻した</button>'}
+      <button class="wide ${expired ? "primary" : ""}" onclick="sendOut('廃棄')">廃棄した</button><button class="wide" onclick="sendOut('取消')">登録のまちがいだった（取り消す）</button>`;
+  }
+};
+
+async function staffInput(el) {
+  const v = el.value.replace(/[０-９]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)).replace(/\D/g, "");
+  if (el.value !== v) el.value = v;
+  if (v.length !== 6 || busy) return;
+  busy = true; el.disabled = true;
+  const f = flow;
+  try {
+    const r = await callApi("stock_staff", { staffId: v }, 15000);
+    if (flow === f) to("name", { staffId: v, name: r.name });
+  } catch (e) {
+    if (flow !== f) return;
+    // 電波がなくても取り出しは続けられる。だれかは、送るときにサーバで確かめる
+    if (isNetworkError(e) && f.op === "take") to("name", { staffId: v, name: "職員ID " + v + "（電波が戻ったら確認）", offline: true });
+    else if (isNetworkError(e)) { message("電波がないため進めません。電波のある場所でもう一度お試しください。", "err"); draw(); }
+    else { fail(e); if (flow) draw(); }
+  } finally { busy = false; }
+}
+function afterStaff() {
+  const f = flow;
+  if (f.op === "add") to("kind");
+  else if (f.op === "out") to(f.no ? "how" : "which");
+  else if (f.kindId) pickPlace(f.itemId);
+  else to("kind");
+}
+function pickKind(id) {
+  flow.kindId = id;
+  if (flow.op === "add") { to("exp"); return; }
+  const ids = kindOf(id).itemIds;
+  if (ids.length === 1) pickPlace(ids[0]); else to("place");
+}
+function pickPlace(itemId) {
+  const first = usable(flow.kindId)[0];
+  if (!first) { flow = null; draw(); message("棚に使えるセットがありません。先に補充してください。", "err"); return; }
+  to("pick", { itemId: itemId, no: first.no });
+}
+function took(no, reason) {
+  Object.assign(flow, { takeNo: no, reason: reason });
+  if (insideOf(flow.itemId).length) to("used"); else sendTake("");
+}
+
+// 期限を入れるたびに、登録できるかを知らせる
+function expInput(v) {
+  flow.expText = v; flow.reason = "";
+  const box = $("expNote"), k = kindOf(flow.kindId), n = v.replace(/\D/g, "").length, d = parseExp(v), t = localYmd();
+  if (!d) { box.innerHTML = n === 8 || (n === 6 && Number(v.replace(/\D/g, "").slice(4)) > 12) ? '<div class="msg err">日付が正しくありません。もう一度見てください。</div>' : ""; return; }
+  flow.exp = d;
+  if (d < addMonths(t, k.back)) { box.innerHTML = `<div class="msg err"><b>${esc(jp(d))}</b><br>${d < t ? "期限が切れています。" : `残り${k.back}か月を切っています。`}その中身を、期限の長い物に取り替えてください。</div>`; return; }
+  if (d < addMonths(t, k.guide)) {
+    box.innerHTML = `<div class="msg warn"><b>${esc(jp(d))}</b><br>残り${k.guide}か月より短い期限です。長い物があれば取り替えてください。このまま登録するときは、理由を選んでください。</div>${SHORT_REASONS.map(r => `<button class="choice" onclick="sendAdd('${r}')">${r}</button>`).join("")}`;
+    return;
+  }
+  box.innerHTML = `<div class="msg ok">一番早い期限は <b>${esc(jp(d))}</b> です。</div><button class="primary wide" onclick="sendAdd('')">この期限で登録する</button>`;
+}
+
+// ---------- 送信 ----------
+function fail(e) {
+  if (e.code === "auth") { localStorage.removeItem("shizai_token"); flow = null; needLogin(); }
+  message(e.message, "err");
+}
+async function locked(fn) {
+  if (busy) return;
+  busy = true;
+  document.querySelectorAll("#app button").forEach(b => { b.disabled = true; });
+  try { await fn(); } finally { busy = false; document.querySelectorAll("#app button").forEach(b => { b.disabled = false; }); }
+}
+function sendAdd(reason) {
+  return locked(async () => {
+    const f = flow;
+    try {
+      const r = await callApi("stock_add", { staffId: f.staffId, kindId: f.kindId, exp: f.exp, reason: reason, sendId: f.sendId });
+      setStock(r.stock); to("tag", { tag: r.label });
+    } catch (e) {
+      if (isNetworkError(e)) message("電波がないため、番号を決められませんでした。もう一度押してください（二重には登録されません）。", "err"); else fail(e);
+    }
+  });
+}
+function again() {
+  const f = flow;
+  begin("add", { staffId: f.staffId, name: f.name, step: "kind" });
+}
+function sendTake(usedNo) {
+  return locked(async () => {
+    const f = flow;
+    const data = { staffId: f.staffId, no: f.takeNo, itemId: f.itemId, usedNo: usedNo, reason: f.reason, waitingId: f.waitingId || "", sendId: f.sendId };
+    const done = `${f.takeNo} を ${placeOf(f.itemId)} に入れた記録をしました。`;
+    try {
+      // 先に残した「急いで取り出す」が未送信なら、順番を守るため、それより先には送らない
+      if (outboxList().length) await flush();
+      if (outboxList().length) throw Object.assign(new Error("未送信あり"), { isNetwork: true });
+      const r = await callApi("stock_take", data, 20000);
+      setStock(r.stock); flow = null; draw(); message(done, "ok");
+    } catch (e) {
+      if (!isNetworkError(e)) { fail(e); return; }
+      outboxPut("stock_take", Object.assign(data, { offline: true, at: nowText() }));
+      // 画面の在庫も先に動かしておく（同じ番号をもう一度すすめないため）
+      const used = stock.sets.find(x => x.no === usedNo), set = stock.sets.find(x => x.no === f.takeNo);
+      if (used) stock.sets.splice(stock.sets.indexOf(used), 1);
+      Object.assign(set, { place: "搭載", itemId: f.itemId });
+      stock.waiting = stock.waiting.filter(w => w.id !== f.waitingId);
+      setStock(stock); flow = null; draw(); badge();
+      message(done + "電波が戻ったら自動で送ります。", "ok");
+    }
+  });
+}
+function sendOut(kind) {
+  return locked(async () => {
+    const f = flow;
+    try {
+      const r = await callApi("stock_out", { staffId: f.staffId, no: f.no, kind: kind, sendId: f.sendId });
+      setStock(r.stock); flow = null; draw(); message(`${f.no}：${kind === "取消" ? "登録を取り消しました" : kind === "廃棄" ? "廃棄を記録しました" : "センターへ戻した記録をしました"}`, "ok");
+    } catch (e) {
+      if (isNetworkError(e)) message("電波がないため記録できませんでした。もう一度押してください（二重には登録されません）。", "err"); else fail(e);
+    }
+  });
+}
+// 急ぐ出動：職員IDも聞かず、時刻だけを残す
+function rush() {
+  const w = { id: newSubmitId(), at: nowText() };
+  outboxPut("stock_rush", { sendId: w.id, at: w.at });
+  stock.waiting.push(w); setStock(stock); draw();
+  message("時刻を残しました。戻ったら「入力する」を押してください。", "ok");
+  flush();
+}
+function closeWait(id) {
+  outboxPut("stock_rush", { sendId: id, close: true });
+  stock.waiting = stock.waiting.filter(w => w.id !== id); setStock(stock); draw();
+  flush();
+}
+
+// ---------- 未送信・ログイン・起動 ----------
+function badge() { const n = outboxList().length; $("sync").textContent = n ? `未送信 ${n}件` : ""; }
+async function flush() {
+  badge();
+  await outboxFlush((job, e) => message("送信できなかった記録があります：" + e.message, "err"));
+  badge();
+}
+// 未送信が残っている間は、サーバの古い状態で画面を戻さない
+async function refresh() {
+  await flush();
+  if (outboxList().length) return;
+  try {
+    const r = await callApi("stock_fetch", {});
+    if (outboxList().length) return;
+    setStock(r.stock);
+    if (!flow) draw();
+  } catch (e) {
+    if (e.code === "auth") { localStorage.removeItem("shizai_token"); flow = null; needLogin(); }
+    if (!isNetworkError(e)) message(e.message, "err");
+    else if (!stock) { $("app").innerHTML = ""; message("電波がないため読み込めません。電波のある場所で一度開いてください。", "err"); }
+  }
+}
+async function doLogin(ev) {
+  ev.preventDefault();
+  try {
+    const r = await callApi("login", { email: $("email").value.trim(), password: $("pass").value });
+    localStorage.setItem("shizai_token", r.token);
+    localStorage.setItem("shizai_user", JSON.stringify({ name: r.name, isAdmin: r.isAdmin, perms: [] }));
+    $("pass").value = ""; message(""); start();
+  } catch (e) { message(isNetworkError(e) ? "電波がないためログインできません。電波のある場所でもう一度お試しください。" : e.message, "err"); }
+}
+function needLogin() { $("app").innerHTML = ""; $("login").classList.remove("hidden"); }
+function start() {
+  badge();
+  if (!localStorage.getItem("shizai_token")) { needLogin(); return; }
+  $("login").classList.add("hidden");
+  stock = readJson(STOCK_KEY); // 電波がなくても、前回の在庫で取り出せるようにする
+  if (stock) draw(); else $("app").innerHTML = '<p class="muted">読み込み中…</p>';
+  refresh();
+}
+window.addEventListener("online", refresh);
+document.addEventListener("visibilitychange", () => { if (!document.hidden && stock && !flow) refresh(); });
+document.body.classList.toggle("light", localStorage.getItem("shizai_theme") === "light");
+start();
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+</script>
+</body>
+</html>

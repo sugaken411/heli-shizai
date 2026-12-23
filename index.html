@@ -161,6 +161,7 @@ input[type="date"] { display:block; min-width:0; max-width:100%; text-align:left
     <div class="card"><h2 id="homeDate"></h2><div id="homeSchedule"></div></div>
     <div class="card"><h2>今日の点検</h2><div id="homeTypes"></div></div>
     <div class="card"><h2>使用期限</h2><div id="homeExpiry"></div></div>
+    <div id="homeStockCard" class="card hidden"><h2>在庫セット</h2><div id="homeStock"></div></div>
     <div class="card"><h2>貸出中・借用中</h2><div id="homeLoans"></div></div>
   </section>
 
@@ -248,6 +249,7 @@ input[type="date"] { display:block; min-width:0; max-width:100%; text-align:left
         <button id="at-links" onclick="adminTab('links')">リンク集</button>
         <button id="at-types" onclick="adminTab('types')">点検の種類</button>
         <button id="at-items" onclick="adminTab('items')">品目</button>
+        <button id="at-sets" onclick="adminTab('sets')">セットの種類</button>
         <button id="at-sched" onclick="adminTab('sched')">定期予定</button>
         <button id="at-users" onclick="adminTab('users')">利用者</button>
         <button id="at-qr" onclick="adminTab('qr')">返却QR</button>
@@ -433,7 +435,7 @@ async function afterLogin() {
 async function refreshMaster() {
   try {
     const r = await callApi("fetch_master", {});
-    master = { types: r.types, items: r.items, schedule: r.schedule, returnParts: r.returnParts, timing: r.timing };
+    master = { types: r.types, items: r.items, schedule: r.schedule, returnParts: r.returnParts, timing: r.timing, stock: r.stock || null };
     localStorage.setItem("shizai_master", JSON.stringify(master));
     const u = currentUserInfo(); u.name = r.user.name; u.isAdmin = r.user.isAdmin; u.perms = r.user.perms || [];
     localStorage.setItem("shizai_user", JSON.stringify(u));
@@ -539,10 +541,99 @@ function renderHome() {
     `<button class="list-btn" onclick="expFilter='exp';go('expiry')"><span>期限切れ</span><span class="badge ${nExp ? "b-exp" : "b-ok"}">${nExp}件</span></button>` +
     `<button class="list-btn" onclick="expFilter='soon';go('expiry')"><span>30日以内に期限</span><span class="badge ${nSoon ? "b-soon" : "b-ok"}">${nSoon}件</span></button>` +
     `<button class="list-btn" onclick="expFilter='none';go('expiry')"><span>期限が未登録</span><span class="badge b-none">${nNone}件</span></button>`;
+  renderHomeStock();
   const open = loans.filter(l => !l["返却日"]);
   document.getElementById("homeLoans").innerHTML = open.length
     ? open.map(l => `<div>${esc(l["区分"])}：${esc(l["物品"])} ${l["番号"] ? "No." + esc(l["番号"]) : ""} → ${esc(l["相手先"])}（${esc(l["貸出日"])}〜）</div>`).join("")
     : '<p class="muted">なし</p>';
+}
+
+// =====================================================================
+// 在庫セットとの連動（補充・取り出しの画面は stock.html）
+// =====================================================================
+function stockKinds() { return ((master && master.stock) || {}).kinds || []; }
+// この品目に、在庫セットが結び付いているか
+function isSetItem(id) { return stockKinds().some(k => k.itemIds.indexOf(id) >= 0); }
+function setsIn(id) { return ((master.stock || {}).sets || []).filter(x => x.place === "搭載" && x.itemId === id); }
+function addMonthsYmd(ymd, n) {
+  const p = ymd.split("-").map(Number), last = new Date(p[0], p[1] + n, 0).getDate();
+  return localYmd(new Date(p[0], p[1] - 1 + n, Math.min(p[2], last)));
+}
+function setAlert(x) {
+  const t = localYmd(), k = stockKinds().find(y => y.id === x.kindId) || { soon: 2, back: 1 };
+  if (x.exp < t) return '<span class="badge b-exp">期限切れ</span>';
+  if (x.exp < addMonthsYmd(t, k.back)) return '<span class="badge b-exp">入れ替える</span>';
+  return x.exp < addMonthsYmd(t, k.soon) ? '<span class="badge b-soon">期限が近い</span>' : "";
+}
+function renderHomeStock() {
+  const on = stockKinds().some(k => k.active);
+  document.getElementById("homeStockCard").classList.toggle("hidden", !on);
+  if (!on) return;
+  const st = master.stock, shelf = st.sets.filter(x => x.place === "棚");
+  const near = st.sets.filter(x => setAlert(x)).length, few = stockKinds().filter(k => k.active && shelf.filter(x => x.kindId === k.id).length < k.min).length;
+  document.getElementById("homeStock").innerHTML =
+    (st.waiting.length ? `<div class="msg err">取り出しの入力が ${st.waiting.length} 件残っています</div>` : "") +
+    `<a class="btn list-btn" style="text-decoration:none" href="stock.html"><span>補充・取り出し</span><span class="badge ${near || few ? "b-soon" : "b-ok"}">${near ? `期限が近い ${near}個` : few ? `少ない ${few}種類` : `棚に ${shelf.length}個`}</span></a>`;
+}
+
+// ---------- 点検での照合：記録にある番号と、実際に入っている番号を比べる ----------
+// 答えは inspState.sets[品目ID] = { ans: {番号: "ある"|"使った"|"わからない"|"ない"}, extra: [番号] }（"ない" は理由を選ぶ前）
+// 棚との照合は「今」の話なので、点検日が今日のときだけ出す
+function checksSets(i) { return isSetItem(i.id) && document.getElementById("inspDate").value === localYmd(); }
+function setCheckOf(id) { const all = inspState.sets || {}; return all[id] || { ans: {}, extra: [] }; }
+function editSetCheck(id, fn) {
+  const c = JSON.parse(JSON.stringify(setCheckOf(id)));
+  fn(c);
+  inspState.sets = Object.assign(inspState.sets || {}, { [id]: c });
+  saveDraft(); rerenderItem(id);
+}
+function answerSet(id, no, a) { editSetCheck(id, c => { c.ans[no] = a; }); }
+function allSetsHere(id) { editSetCheck(id, c => { setsIn(id).forEach(x => { c.ans[x.no] = "ある"; }); }); }
+function removeExtra(id, no) { editSetCheck(id, c => { c.extra = c.extra.filter(x => x !== no); }); }
+function addExtra(id) {
+  const v = document.getElementById("setx-" + id).value.replace(/[０-９]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0)).trim();
+  if (!/^\d{1,6}$/.test(v)) { msg("ラベルの番号を数字で入れてください", "err"); return; }
+  const no = v.padStart(4, "0"), x = master.stock.sets.find(y => y.no === no);
+  if (setsIn(id).some(y => y.no === no)) { msg(`${no} は上の一覧にあります。「ある」を押してください。`, "err"); return; }
+  const kind = x && stockKinds().find(k => k.id === x.kindId);
+  if (kind && kind.itemIds.indexOf(id) < 0) { msg(`${no} は「${x.name}」の番号です。ラベルの番号をもう一度見てください。`, "err"); return; }
+  msg("");
+  editSetCheck(id, c => { if (c.extra.indexOf(no) < 0) c.extra.push(no); });
+}
+function setBox(i) {
+  if (!checksSets(i)) return "";
+  const c = setCheckOf(i.id), list = setsIn(i.id);
+  const btn = (no, a, label) => `<button class="${c.ans[no] === a ? (a === "ある" ? "sel-ok" : "sel-ng") : ""}" onclick="answerSet('${i.id}','${esc(no)}','${a}')">${label}</button>`;
+  const rows = list.map(x => {
+    const a = c.ans[x.no], gone = a && a !== "ある";
+    return `<div style="border-top:1px solid var(--line);padding:8px 0"><b style="font-size:20px">${esc(x.no)}</b>　期限 ${esc(x.exp.replace(/-/g, "/"))} ${setAlert(x)}
+      <div class="ctl">${btn(x.no, "ある", "ある")}<button class="${gone ? "sel-ng" : ""}" onclick="answerSet('${i.id}','${esc(x.no)}','ない')">ない</button></div>
+      ${gone ? `<div class="muted" style="margin-top:6px">どうなりましたか</div><div class="ctl">${btn(x.no, "使った", "使った")}${btn(x.no, "わからない", "わからない")}</div>` : ""}</div>`;
+  }).join("");
+  return `<div style="margin-top:8px;padding:10px;border:1px solid var(--line);border-radius:8px;text-align:left">
+    <div class="muted">セットの番号を、ラベルと見比べてください</div>${rows || "<div>記録では、入っているセットはありません</div>"}
+    ${list.length > 1 ? `<button style="width:100%" onclick="allSetsHere('${i.id}')">全部ある</button>` : ""}
+    ${c.extra.map(no => `<div class="row" style="margin-top:6px"><span><b>${esc(no)}</b> が入っていた（記録になし）</span><button style="flex:none" onclick="removeExtra('${i.id}','${esc(no)}')">消す</button></div>`).join("")}
+    <div class="muted" style="margin-top:8px">ここにない番号が入っていたら</div><div class="row"><input id="setx-${i.id}" inputmode="numeric" maxlength="6" placeholder="番号" aria-label="記録にない番号"><button style="flex:none" onclick="addExtra('${i.id}')">足す</button></div></div>`;
+}
+// 照合の答えがまだの品目。保存済みの点検を直すだけのときは、照合していなくてもよい
+function setsUnanswered(i) {
+  if (!checksSets(i)) return false;
+  const c = setCheckOf(i.id), list = setsIn(i.id);
+  if (inspState.fromSaved && !Object.keys(c.ans).length) return false;
+  return list.some(x => !c.ans[x.no] || c.ans[x.no] === "ない");
+}
+function setsPayload(i) {
+  const c = setCheckOf(i.id), nos = setsIn(i.id).map(x => x.no);
+  if (!checksSets(i) || (inspState.fromSaved && !Object.keys(c.ans).length && !c.extra.length)) return undefined;
+  return { ok: nos.filter(n => c.ans[n] === "ある"), gone: nos.filter(n => c.ans[n] && c.ans[n] !== "ある").map(n => ({ no: n, why: c.ans[n] })), extra: c.extra.filter(n => nos.indexOf(n) < 0) };
+}
+// 点検を開いたとき、ほかの人の取り出しを反映する
+async function refreshSets() {
+  const typeId = curType;
+  if (!typeItems().some(i => isSetItem(i.id))) return;
+  await refreshMaster();
+  if (curType === typeId && master) typeItems().filter(i => isSetItem(i.id)).forEach(i => rerenderItem(i.id));
 }
 
 // =====================================================================
@@ -627,6 +718,7 @@ function openInspect(typeId) {
     : "品目ごとに「OK」か「不足・異常」を押してください。全部そろっている区分は「ここを全部OK」で一度に入力できます。最後に一番下の「点検を保存」。";
   document.getElementById("inspDate").value = localYmd();
   reopenInspect();
+  refreshSets();
 }
 function closeInspect() { curType = null; renderInspectList(); }
 
@@ -726,7 +818,7 @@ function renderGrid(items, sections) {
 function gridRow(i, days, today) {
   const r = inspState.res[i.id] || {};
   const qty = i.qty !== "" && i.qty !== null ? i.qty : esc(i.note || "");
-  const exp = i.hasExpiry ? `<div>${expiryBadge(i)}<button style="min-height:44px;font-size:13px;padding:2px 8px;margin-top:2px" onclick="editExpiryInline('${i.id}')">期限の登録・使用</button></div><div id="expedit-${i.id}"></div>` : "";
+  const exp = i.hasExpiry ? `<div>${expiryBadge(i)}${canEditExpiry(i) ? `<button style="min-height:44px;font-size:13px;padding:2px 8px;margin-top:2px" onclick="editExpiryInline('${i.id}')">期限の登録・使用</button>` : ""}</div><div id="expedit-${i.id}"></div>` : "";
   const cells = days.map(d => {
     if (d !== today) return `<td class="past">${pastMark((weekRes[d] || {})[i.id])}</td>`;
     if (i.method === "番号" || i.method === "枚数") {
@@ -736,7 +828,7 @@ function gridRow(i, days, today) {
     return `<td class="today"><button class="cell ${r.status === "OK" ? "st-ok" : r.status === "NG" ? "st-ng" : ""}" onclick="cycleStatus('${i.id}')" aria-label="${esc(i.name)}">${mark}</button></td>`;
   }).join("");
   const note = r.status === "NG" ? `<tr id="ng-${i.id}"><td class="sticky" colspan="9"><input placeholder="✕の内容（実数・状況など）" value="${esc(r.note || "")}" oninput="setNote('${i.id}', this.value)"></td></tr>` : "";
-  return `<tr id="it-${i.id}"><td class="sticky"><b>${esc(i.name)}</b>${i.note && qty !== esc(i.note) ? `<div class="muted">${esc(i.note)}</div>` : ""}${exp}</td><td class="qty">${qty}</td>${cells}</tr>${note}`;
+  return `<tr id="it-${i.id}"><td class="sticky"><b>${esc(i.name)}</b>${i.note && qty !== esc(i.note) ? `<div class="muted">${esc(i.note)}</div>` : ""}${exp}</td><td class="qty">${qty}</td>${cells}</tr>${note}${checksSets(i) ? `<tr><td colspan="9">${`<div class="item" style="border:none;padding:0;position:sticky;left:4px;width:min(330px,80vw)">${setBox(i)}</div>`}</td></tr>` : ""}`;
 }
 function cycleStatus(id) {
   const cur = (inspState.res[id] || {}).status || "";
@@ -786,10 +878,10 @@ function itemRow(i) {
   const qty = i.qty !== "" && i.qty !== null ? `定数 ${i.qty}` : "";
   const extra = (i.method === "番号" || i.method === "枚数")
     ? `<input inputmode="${i.method === "枚数" ? "numeric" : "text"}" placeholder="${i.method === "番号" ? "番号（例 19、21）" : "枚数"}" value="${esc(r.value || "")}" oninput="setVal('${i.id}', this.value)">` : "";
-  const exp = i.hasExpiry ? `<div style="margin-top:4px">${expiryBadge(i)} <button style="min-height:44px;font-size:15px;padding:4px 12px" onclick="editExpiryInline('${i.id}')">期限の登録・使用</button></div><div id="expedit-${i.id}"></div>` : "";
+  const exp = i.hasExpiry ? `<div style="margin-top:4px">${expiryBadge(i)} ${canEditExpiry(i) ? `<button style="min-height:44px;font-size:15px;padding:4px 12px" onclick="editExpiryInline('${i.id}')">期限の登録・使用</button>` : ""}</div><div id="expedit-${i.id}"></div>` : "";
   return `<div class="item" id="it-${i.id}">
     <div class="name">${esc(i.name)} <span class="muted">${esc(qty)}</span></div>
-    ${i.note ? `<div class="muted">${esc(i.note)}</div>` : ""}${exp}
+    ${i.note ? `<div class="muted">${esc(i.note)}</div>` : ""}${exp}${setBox(i)}
     <div class="ctl">${extra}
       <button class="${r.status === "OK" ? "sel-ok" : ""}" onclick="setStatus('${i.id}','OK')">OK</button>
       <button class="${r.status === "NG" ? "sel-ng" : ""}" onclick="setStatus('${i.id}','NG')">${i.method === "確認" ? "異常" : "不足・異常"}</button>
@@ -837,6 +929,8 @@ async function saveInspect() {
   if (left.length) { msg(`未入力の項目が ${left.length} 件あります（最初：${left[0].name}）`, "err"); document.getElementById("it-" + left[0].id).scrollIntoView({ block: "center" }); return; }
   const ngNoNote = items.filter(i => inspState.res[i.id].status === "NG" && !String(inspState.res[i.id].note || "").trim());
   if (ngNoNote.length) { msg(`「${ngNoNote[0].name}」の異常の内容を入れてください`, "err"); return; }
+  const noSet = items.find(setsUnanswered);
+  if (noSet) { msg(`「${noSet.name}」のセットの番号を確かめて、「ある」か「ない」を押してください`, "err"); document.getElementById("it-" + noSet.id).scrollIntoView({ block: "center" }); return; }
   const date = document.getElementById("inspDate").value;
   inspState.memo = document.getElementById("inspMemo").value;
   const finishedAt = inspState.pausedAt || Date.now();
@@ -859,7 +953,7 @@ async function saveInspect() {
     memo: document.getElementById("inspMemo").value, clientSubmitId: inspState.clientSubmitId,
     results: items.map(i => {
       const r = inspState.res[i.id];
-      return { itemId: i.id, section: i.section, name: i.name, status: r.status, value: r.value || "", note: r.note || "", expiry: i.hasExpiry ? (i.expiry || "") : "" };
+      return { itemId: i.id, section: i.section, name: i.name, status: r.status, value: r.value || "", note: r.note || "", expiry: i.hasExpiry ? (i.expiry || "") : "", sets: setsPayload(i) };
     })
   };
   const btn = document.getElementById("btnSave");
@@ -868,6 +962,7 @@ async function saveInspect() {
     const r = await callApi("submit_inspection", { payload: payload });
     localStorage.removeItem(draftKey());
     markDoneLocally(date, curType);
+    if (items.some(i => isSetItem(i.id))) refreshMaster();
     msg(r.duplicate ? "この点検は保存済みでした" : (r.expired ? `保存しました。期限切れの品目が ${r.expired} 件あります（期限タブで確認）` : "保存しました"), r.expired ? "err" : "ok");
     closeInspect(); loadToday();
   } catch (e) {
@@ -897,7 +992,7 @@ function renderExpiry() {
   document.getElementById("expList").innerHTML = list.length ? `<div class="card">` + list.map(i => `
     <div class="item"><div class="name">${esc(i.name)}</div>
       <div class="muted">${esc(tName(i.typeId))}／${esc(i.section)}${expiryList(i).length > 1 ? "／在庫の期限 " + expiryList(i).length + "件" : ""}${i.expiryBy ? "／更新：" + esc(i.expiryBy) : ""}</div>
-      <div>${expiryBadge(i)} <button style="min-height:44px;font-size:15px;padding:4px 12px" onclick="editExpiryInline('${i.id}')">期限の登録・使用</button></div>
+      <div>${expiryBadge(i)} ${canEditExpiry(i) ? `<button style="min-height:44px;font-size:15px;padding:4px 12px" onclick="editExpiryInline('${i.id}')">期限の登録・使用</button>` : ""}</div>
       <div id="expedit-${i.id}"></div></div>`).join("") + `</div>` : '<div class="card muted">該当する品目はありません</div>';
 }
 
@@ -906,6 +1001,14 @@ function expiryList(i) {
   if (Array.isArray(i.expiries)) return i.expiries.slice().sort();
   return i.expiry ? [i.expiry] : [];
 }
+
+// 在庫セットの期限は、取り出し・点検の照合で自動で変わる。手で消せるのは、セットになっていない物の期限だけ
+function looseExpiries(i) {
+  const list = expiryList(i);
+  if (isSetItem(i.id)) setsIn(i.id).forEach(x => { const k = list.indexOf(x.exp); if (k >= 0) list.splice(k, 1); });
+  return list;
+}
+function canEditExpiry(i) { return !isSetItem(i.id) || looseExpiries(i).length > 0; }
 
 function editExpiryInline(id) {
   const box = document.getElementById("expedit-" + id);
@@ -921,7 +1024,7 @@ function drawExpiryEditor(id) {
   if (!box) return;
   const i = master.items.find(x => x.id === id);
   const today = localYmd();
-  const list = expiryList(i);
+  const list = looseExpiries(i);
   const rows = list.map((d, k) => {
     const st = d < today ? "期限切れ" : (d <= addDaysYmd(today, 30) ? "期限間近" : "");
     return `<div class="row" style="margin-top:6px;align-items:center">
@@ -931,10 +1034,10 @@ function drawExpiryEditor(id) {
   box.innerHTML = `<div style="margin-top:8px;padding:10px;border:1px solid var(--line);border-radius:8px">
     <div class="muted">在庫の使用期限（早い順）。物を使ったり捨てたりしたら、その日付の「使った・捨てた」を押します。</div>
     ${rows || '<div class="muted" style="margin-top:6px">まだ登録されていません</div>'}
-    <div class="row" style="margin-top:10px;align-items:center">
+    ${isSetItem(id) ? '<div class="muted" style="margin-top:6px">これはセットになっていない物の期限です。セットの分は「在庫セット」の画面で変わります。</div>' : `<div class="row" style="margin-top:10px;align-items:center">
       <input type="date" id="ed-${id}" aria-label="追加する使用期限">
       <button class="primary" onclick="changeExpiry('${id}','add')">入庫した（期限を追加）</button></div>
-    <div class="muted" style="margin-top:4px">同じ期限の物を2つ入れたときは、同じ日付を2回追加します。</div></div>`;
+    <div class="muted" style="margin-top:4px">同じ期限の物を2つ入れたときは、同じ日付を2回追加します。</div>`}</div>`;
 }
 
 async function changeExpiry(id, op, date) {
@@ -1125,11 +1228,11 @@ function historyCsvRows() {
 }
 function exportHistoryCsv() {
   const time = currentUserInfo().isAdmin ? HISTORY_TIME_COLS : ["保存時刻"];
-  historyCsv("", ["点検ID", "点検日", "種別名", "点検者"].concat(time, ["総合判定", "異常件数", "異常項目", "期限切れ件数", "期限切れ見逃し件数", "期限間近件数", "備考"]), historyCsvRows());
+  historyCsv("", ["点検ID", "点検日", "種別名", "点検者"].concat(time, ["総合判定", "異常件数", "異常項目", "期限切れ件数", "期限切れ見逃し件数", "期限間近件数", "セット確認数", "セットずれ件数", "備考"]), historyCsvRows());
 }
 // 匿名：氏名を研究IDに置き換える。備考や異常の内容は、文の中に名前が入ることがあるので出さない
 function exportHistoryAnonCsv() {
-  historyCsv("_匿名", ["点検日", "種別名", "研究ID"].concat(HISTORY_TIME_COLS, ["総合判定", "異常件数", "期限切れ件数", "期限切れ見逃し件数", "期限間近件数"]),
+  historyCsv("_匿名", ["点検日", "種別名", "研究ID"].concat(HISTORY_TIME_COLS, ["総合判定", "異常件数", "期限切れ件数", "期限切れ見逃し件数", "期限間近件数", "セット確認数", "セットずれ件数"]),
     historyCsvRows().map(r => Object.assign(r, { "研究ID": historyPeople[r["点検者"]] || "不明" })));
 }
 
@@ -1139,7 +1242,7 @@ function exportHistoryAnonCsv() {
 let adminCur = "links";
 let adminType = "";
 // 各タブに必要な権限。admin は管理者だけ（サーバ側でも同じ確認をしている）
-const TAB_PERM = { links: "admin", types: "master", items: "master", sched: "master", users: "admin", qr: "qr", research: "research", logs: "records" };
+const TAB_PERM = { links: "admin", types: "master", items: "master", sets: "master", sched: "master", users: "admin", qr: "qr", research: "research", logs: "records" };
 function allowedTabs() {
   const u = currentUserInfo();
   return Object.keys(TAB_PERM).filter(t => u.isAdmin || (u.perms || []).indexOf(TAB_PERM[t]) >= 0);
@@ -1158,6 +1261,7 @@ function adminTab(tab) {
   if (tab === "types") renderAdminTypes();
   if (tab === "sched") renderAdminSched();
   if (tab === "items") renderAdminItems();
+  if (tab === "sets") renderAdminSets();
   if (tab === "users") loadUsers();
   if (tab === "qr") renderQr();
   if (tab === "research") renderResearch();
@@ -1201,7 +1305,7 @@ async function renderLinks() {
 }
 
 // ---------- 記録の確認（操作ログ・期限の更新・貸出）。貸出は入力ミスを直せる ----------
-const LOG_TABLES = { logs: "操作ログ（誰がいつ何をしたか）", expiry: "使用期限の更新記録", loans: "貸出・借用の記録（修正できます）" };
+const LOG_TABLES = { logs: "操作ログ（誰がいつ何をしたか）", expiry: "使用期限の更新記録", loans: "貸出・借用の記録（修正できます）", moves: "在庫セットの動き（補充・取り出しなど）" };
 let logTable = "logs", logRows = [], logHead = [];
 function renderLogs() {
   const t = localYmd();
@@ -1308,6 +1412,60 @@ function renderAdminTypes() {
     master.types.map(t => ({ id: t.id, order: t.order, name: t.name, freq: t.freq, mode: t.mode, desc: t.desc, active: t.active !== false })),
     async rows => { await callApi("save_types", { list: rows.map(r => ({ id: r.id || "", name: String(r.name).trim(), freq: r.freq, order: r.order, desc: r.desc, mode: r.mode, active: r.active })) }); await refreshMaster(); renderAdminTypes(); },
     () => ({ id: "", order: "", name: "", freq: "毎日", mode: "品目ごと", desc: "", active: true }));
+}
+
+// ---------- 在庫セットの種類（点検のどの品目に入れるかを決める） ----------
+let kindDraft = null;
+function renderAdminSets() {
+  if (!master) return;
+  const box = document.getElementById("adminBody");
+  if (!master.stock) { box.innerHTML = '<div class="card">在庫セットを読み込めませんでした。サーバの更新がまだか、電波がない可能性があります。</div>'; return; }
+  if (kindDraft) { drawKindForm(); return; }
+  box.innerHTML = `<div class="card"><h2>セットの種類</h2><div class="hint">棚に置くセットを登録し、点検のどの品目に入れるかを決めます。登録すると、ホームに「在庫セット」が出て、その品目の点検で番号を確かめるようになります。</div>
+    ${stockKinds().map((k, n) => `<button class="list-btn" onclick="editKind(${n})"><span>${esc(k.name)}<br><span class="muted">箱 ${esc(k.box)}　最低 ${k.min}個　入れる場所 ${k.itemIds.length}か所</span></span><span class="muted">${k.active ? "編集" : "使っていない"}</span></button>`).join("") || '<p class="muted">まだありません</p>'}
+    <button class="primary" style="width:100%" onclick="editKind(-1)">＋ 種類を追加</button></div>
+    <div class="card"><h2>練習用の番号</h2><label class="row" style="min-height:48px"><input type="checkbox" ${master.stock.settings.trialId ? "checked" : ""} onchange="saveTrialId(this)" style="flex:none;width:28px;min-height:28px"><span>職員IDの代わりに 999999 を使えるようにする</span></label>
+    <p class="muted">職員IDを「利用者」に登録し終えたら、外してください。999999 の操作は「（ログイン中の人の名前）（仮の番号）」と記録されます。</p></div>`;
+}
+function editKind(n) {
+  const k = n >= 0 ? stockKinds()[n] : { id: "", name: "", box: "", itemIds: [], min: 2, guide: 6, soon: 2, back: 1, desc: "", order: stockKinds().length + 1, active: true };
+  kindDraft = JSON.parse(JSON.stringify(k));
+  drawKindForm();
+}
+function keepKind() {
+  ["name", "box", "desc", "min", "guide", "soon", "back", "order"].forEach(k => { kindDraft[k] = document.getElementById("kd-" + k).value.trim(); });
+  kindDraft.active = document.getElementById("kd-active").checked;
+}
+function drawKindForm() {
+  const d = kindDraft, itemLabel = i => `${i.section ? i.section + "／" : ""}${i.name}`;
+  const num = (k, label) => `<div><label for="kd-${k}">${label}</label><input id="kd-${k}" inputmode="numeric" value="${esc(d[k])}"></div>`;
+  if (!d.pickType) d.pickType = (activeTypes().find(t => t.mode !== "済チェック") || {}).id;
+  document.getElementById("adminBody").innerHTML = `<div class="card"><h2>${d.id ? "セットの種類を編集" : "セットの種類を追加"}</h2>
+    <label for="kd-name">名前（例 20滴輸液セット）</label><input id="kd-name" value="${esc(d.name)}">
+    <div class="row">${num("box", "棚の箱（例 A）").replace('inputmode="numeric"', "")}${num("min", "棚の最低数")}${num("order", "並び順")}</div>
+    <label for="kd-desc">中身と作り方（補充のときに出る説明）</label><textarea id="kd-desc" rows="3">${esc(d.desc)}</textarea>
+    <h3>入れる場所（点検の品目）</h3>
+    ${d.itemIds.map(id => { const i = master.items.find(x => x.id === id), t = i && master.types.find(x => x.id === i.typeId); return `<div class="row" style="margin-bottom:6px"><span>${i ? esc((t ? t.name + "／" : "") + itemLabel(i)) : "（見つからない品目）"}</span><button style="flex:none" onclick="keepKind();kindDraft.itemIds=kindDraft.itemIds.filter(x=>x!=='${esc(id)}');drawKindForm()">外す</button></div>`; }).join("") || '<p class="muted">下から選んで足してください</p>'}
+    <div class="row"><select aria-label="点検の種類" onchange="keepKind();kindDraft.pickType=this.value;drawKindForm()">${activeTypes().filter(t => t.mode !== "済チェック").map(t => `<option value="${esc(t.id)}" ${t.id === d.pickType ? "selected" : ""}>${esc(t.name)}</option>`).join("")}</select>
+      <select id="kd-item" aria-label="点検の品目">${master.items.filter(i => i.typeId === d.pickType && i.active !== false && d.itemIds.indexOf(i.id) < 0).map(i => `<option value="${esc(i.id)}">${esc(itemLabel(i))}</option>`).join("")}</select>
+      <button style="flex:none" onclick="keepKind();const v=document.getElementById('kd-item').value;if(v)kindDraft.itemIds.push(v);drawKindForm()">足す</button></div>
+    <h3>期限の目安（月）</h3><div class="row">${num("guide", "補充のとき")}${num("soon", "近いと知らせる")}${num("back", "センターへ戻す")}</div>
+    <p class="muted">補充のときに「目安」より短い期限を入れると、理由を聞きます。「戻す」より短い物は登録できません。</p>
+    <label class="row" style="min-height:48px"><input id="kd-active" type="checkbox" ${d.active ? "checked" : ""} style="flex:none;width:28px;min-height:28px"><span>使う</span></label>
+    <div class="row"><button onclick="kindDraft=null;renderAdminSets()">やめる</button><button class="primary" id="kd-save" onclick="saveKind()">保存</button></div></div>`;
+}
+async function saveKind() {
+  keepKind();
+  const btn = document.getElementById("kd-save");
+  btn.disabled = true;
+  try {
+    await callApi("save_set_kinds", { list: [kindDraft] });
+    kindDraft = null; await refreshMaster(); renderAdminSets(); msg("保存しました", "ok");
+  } catch (e) { btn.disabled = false; showError(e); }
+}
+async function saveTrialId(el) {
+  try { await callApi("save_stock_settings", { trialId: el.checked }); master.stock.settings.trialId = el.checked; msg("保存しました", "ok"); }
+  catch (e) { el.checked = !el.checked; showError(e); }
 }
 
 // ---------- 定期予定（第1火曜など） ----------
