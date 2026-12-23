@@ -238,7 +238,7 @@ input[type="date"] { display:block; min-width:0; max-width:100%; text-align:left
     <div id="hsList"></div>
   </section>
 
-  <!-- ===== 管理（管理者のみ） ===== -->
+  <!-- ===== 管理（管理者と、追加の権限を持つ人） ===== -->
   <section id="v-admin" class="hidden">
     <div class="card">
       <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px">
@@ -353,7 +353,7 @@ async function doLogin() {
   try {
     const r = await callApi("login", { email: email, password: password });
     localStorage.setItem("shizai_token", r.token);
-    localStorage.setItem("shizai_user", JSON.stringify({ name: r.name, isAdmin: r.isAdmin }));
+    localStorage.setItem("shizai_user", JSON.stringify({ name: r.name, isAdmin: r.isAdmin, perms: [] }));
     document.getElementById("lgPass").value = "";
     msg("");
     afterLogin();
@@ -416,7 +416,7 @@ async function changePassword() {
 async function afterLogin() {
   document.getElementById("nav").classList.remove("hidden");
   document.getElementById("btnMenu").classList.remove("hidden");
-  document.getElementById("n-admin").classList.toggle("hidden", !currentUserInfo().isAdmin);
+  showAdminTabs();
   // 電波がなくても前回のマスタで動けるように、端末に控えを持つ
   try { master = JSON.parse(localStorage.getItem("shizai_master") || "null"); } catch (e) { master = null; }
   if (!localStorage.getItem("shizai_guide_seen")) showGuide(true);
@@ -432,9 +432,10 @@ async function refreshMaster() {
     const r = await callApi("fetch_master", {});
     master = { types: r.types, items: r.items, schedule: r.schedule, returnParts: r.returnParts, timing: r.timing };
     localStorage.setItem("shizai_master", JSON.stringify(master));
-    const u = currentUserInfo(); u.name = r.user.name; u.isAdmin = r.user.isAdmin;
+    const u = currentUserInfo(); u.name = r.user.name; u.isAdmin = r.user.isAdmin; u.perms = r.user.perms || [];
     localStorage.setItem("shizai_user", JSON.stringify(u));
-    document.getElementById("n-admin").classList.toggle("hidden", !u.isAdmin);
+    showAdminTabs();
+    if (curView === "admin" && !allowedTabs().length) { go("home"); return; }
   } catch (e) {
     if (!isNetworkError(e)) showError(e);
   }
@@ -1086,13 +1087,27 @@ function exportHistoryCsv() {
 }
 
 // =====================================================================
-// 管理（管理者のみ）
+// 管理（管理者と、追加の権限を持つ人）
 // =====================================================================
 let adminCur = "links";
 let adminType = "";
+// 各タブに必要な権限。admin は管理者だけ（サーバ側でも同じ確認をしている）
+const TAB_PERM = { links: "admin", types: "master", items: "master", sched: "master", users: "admin", qr: "qr", research: "research", logs: "records" };
+function allowedTabs() {
+  const u = currentUserInfo();
+  return Object.keys(TAB_PERM).filter(t => u.isAdmin || (u.perms || []).indexOf(TAB_PERM[t]) >= 0);
+}
+function showAdminTabs() {
+  const ok = allowedTabs();
+  document.getElementById("n-admin").classList.toggle("hidden", !ok.length);
+  Object.keys(TAB_PERM).forEach(t => document.getElementById("at-" + t).classList.toggle("hidden", ok.indexOf(t) < 0));
+}
 function adminTab(tab) {
+  const ok = allowedTabs();
+  if (!ok.length) { go("home"); return; }
+  if (ok.indexOf(tab) < 0) tab = ok[0];
   adminCur = tab;
-  ["links", "types", "items", "sched", "users", "qr", "research", "logs"].forEach(t => document.getElementById("at-" + t).classList.toggle("primary", t === tab));
+  Object.keys(TAB_PERM).forEach(t => document.getElementById("at-" + t).classList.toggle("primary", t === tab));
   if (tab === "types") renderAdminTypes();
   if (tab === "sched") renderAdminSched();
   if (tab === "items") renderAdminItems();
@@ -1186,7 +1201,8 @@ function exportLogsCsv() {
 
 // ---------- 点検の種類 ----------
 // ---------- 表で編集（エクセルのようにマスへ直接書き、最後に「まとめて保存」） ----------
-// cols: [{key, label, type:"text"|"num"|"select"|"check", options, width, readonly}]
+// cols: [{key, label, type:"text"|"num"|"select"|"check", options, width, readonly, fixed, redraw}]
+// fixed(行) が文字を返すマスは、書き換えられずその文字を出す。redraw の列は、変えるたびに表を描き直す
 // 変更した行には色が付き、保存すると変更した行だけを送る
 let sheetState = null;
 function drawSheet(boxId, title, hint, cols, rows, onSave, addTemplate, extraHtml) {
@@ -1198,6 +1214,8 @@ function renderSheet() {
   const cell = (r, c, k) => {
     const v = r[c.key];
     const on = `onchange="sheetSet(${k},'${c.key}',this)"`;
+    const fix = c.fixed && c.fixed(r);
+    if (fix) return `<td class="muted" style="text-align:center">${esc(fix)}</td>`;
     if (c.type === "check") return `<td style="text-align:center"><input type="checkbox" ${v ? "checked" : ""} ${on} style="width:28px;min-height:28px"></td>`;
     if (c.type === "select") return `<td><select ${on} style="min-width:${c.width || 100}px">${c.options.map(o => `<option ${String(o) === String(v) ? "selected" : ""}>${esc(o)}</option>`).join("")}</select></td>`;
     if (c.readonly && !r._new) return `<td style="min-width:${c.width || 100}px;text-align:left">${esc(v)}</td>`;
@@ -1212,7 +1230,7 @@ function renderSheet() {
 function sheetSet(k, key, el) {
   const r = sheetState.rows[k];
   r[key] = el.type === "checkbox" ? el.checked : el.value;
-  if (!r._dirty) { r._dirty = true; renderSheet(); }
+  if (!r._dirty || sheetState.cols.some(c => c.key === key && c.redraw)) { r._dirty = true; renderSheet(); }
   else { const btn = document.querySelector(`#${sheetState.boxId} button.primary`); if (btn) btn.textContent = `まとめて保存（${sheetState.rows.filter(x => x._dirty).length}行）`; }
 }
 function sheetAdd() {
@@ -1313,22 +1331,34 @@ function renderAdminItems() {
 }
 
 // ---------- 利用者（表で編集・利用申請の承認） ----------
-let users = [];
+let users = [], permNames = {};
 async function loadUsers() {
   document.getElementById("adminBody").innerHTML = '<div class="card muted">読み込み中…</div>';
-  try { users = (await callApi("fetch_users", {})).rows; } catch (e) { showError(e); return; }
+  try { const r = await callApi("fetch_users", {}); users = r.rows; permNames = r.permNames; } catch (e) { showError(e); return; }
+  if (adminCur !== "users") return;
   const pending = users.filter(u => u.status === "申請中");
   const pendingHtml = pending.length ? `<div class="msg info"><b>利用申請が ${pending.length} 件あります</b>${pending.map(u => `
     <div class="row" style="margin-top:8px"><span style="flex:3">${esc(u.name)}（${esc(u.job || "職種なし")}）<br><span class="muted">${esc(u.email)}／${esc(u.registered)}申請</span></span>
     <button class="primary" style="flex:1" onclick="decideUser('${esc(u.email)}','有効')">承認</button><button style="flex:1" onclick="decideUser('${esc(u.email)}','停止')">却下</button></div>`).join("")}</div>` : "";
-  drawSheet("adminBody", "利用者",
-    "マスを押して直接書き換え、最後に「まとめて保存」。<br>・新しい人は「＋ 行を追加」で、メールと初期パスワード（8文字以上）を入れます<br>・パスワードを忘れた人は「新しいパスワード」欄に入れて保存すると再設定できます<br>・状態を「停止」にするとログインできなくなります",
-    [{ key: "name", label: "氏名", width: 130 }, { key: "email", label: "メールアドレス", width: 200, readonly: true }, { key: "job", label: "職種", width: 100 },
-     { key: "role", label: "役割", type: "select", options: ["看護師", "管理者"], width: 90 }, { key: "status", label: "状態", type: "select", options: ["有効", "停止", "申請中"], width: 90 },
-     { key: "password", label: "新しいパスワード", width: 140, placeholder: "変えるときだけ" }],
-    users.map(u => ({ name: u.name, email: u.email, job: u.job, role: u.role === "管理者" ? "管理者" : "看護師", status: u.status, password: "" })),
-    async rows => { await callApi("save_users", { list: rows.map(r => ({ email: String(r.email).trim(), name: String(r.name).trim(), job: r.job, role: r.role, status: r.status, password: r.password })) }); loadUsers(); },
-    () => ({ name: "", email: "", job: "看護師", role: "看護師", status: "有効", password: "" }), pendingHtml);
+  const isAd = r => r.role === "管理者" ? "できる" : "";
+  drawSheet("adminBody", "利用者と権限",
+    `マスを押して直接書き換え、最後に「まとめて保存」。<br>・新しい人は「＋ 行を追加」で、メールと初期パスワード（8文字以上）を入れます<br>・パスワードを忘れた人は「新しいパスワード」欄に入れて保存すると再設定できます<br>・職員IDは6桁の数字です。空欄のままでも使えます<br>・やめた人は状態を「停止」にします。ログインできなくなり、記録は残ります
+    <details style="margin-top:8px"><summary>権限の決め方</summary>・<b>管理者</b>：全部できます。利用者の管理とリンク集は管理者だけです<br>・<b>看護師</b>：点検・期限・貸出・履歴が使えます。右の4つは、任せたい人だけチェックします<br>　<b>点検内容の編集</b>：点検の種類、品目、定期予定を変える<br>　<b>記録の確認</b>：誰がいつ操作したかの記録を見る、貸出の記録を直す<br>　<b>研究データ</b>：集計を見る、時間を測る期間と出動件数を入れる<br>　<b>返却QR</b>：返却用のURLを見る、キーを変える<br>・変えた権限はすぐ効きます。画面のボタンは、本人がアプリを開き直すと変わります</details>`,
+    [{ key: "name", label: "氏名", width: 130 }, { key: "email", label: "メールアドレス", width: 200, readonly: true }, { key: "staffId", label: "職員ID（6桁）", type: "num", width: 90 }, { key: "job", label: "職種", width: 100 },
+     { key: "role", label: "役割", type: "select", options: ["看護師", "管理者"], width: 100, redraw: true }, { key: "status", label: "状態", type: "select", options: ["有効", "停止", "申請中"], width: 100 }]
+      .concat(Object.keys(permNames).map(p => ({ key: "p_" + p, label: permNames[p], type: "check", fixed: isAd })),
+        [{ key: "password", label: "新しいパスワード", width: 140, placeholder: "変えるときだけ" }]),
+    users.map(u => {
+      const row = { name: u.name, email: u.email, staffId: u.staffId, job: u.job, role: u.role === "管理者" ? "管理者" : "看護師", status: u.status, password: "" };
+      Object.keys(permNames).forEach(p => { row["p_" + p] = u.perms.indexOf(p) >= 0; });
+      return row;
+    }),
+    async rows => {
+      await callApi("save_users", { list: rows.map(r => ({ isNew: !!r._new, email: String(r.email).trim(), name: String(r.name).trim(), staffId: String(r.staffId || "").trim(), job: r.job, role: r.role, status: r.status,
+        perms: Object.keys(permNames).filter(p => r["p_" + p]), password: r.password })) });
+      loadUsers();
+    },
+    () => ({ name: "", email: "", staffId: "", job: "看護師", role: "看護師", status: "有効", password: "" }), pendingHtml);
 }
 async function decideUser(email, status) {
   const u = users.find(x => x.email === email);
