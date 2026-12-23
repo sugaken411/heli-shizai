@@ -234,7 +234,10 @@ input[type="date"] { display:block; min-width:0; max-width:100%; text-align:left
       </div>
       <div class="row" style="margin-top:8px"><button onclick="histRange(0)">今日</button><button onclick="histRange(6)">1週間</button><button onclick="histRange('month')">今月</button><button onclick="histRange('last')">先月</button></div>
       <div class="row" style="margin-top:10px"><button class="primary" onclick="loadHistory()">表示</button><button onclick="exportHistoryCsv()">CSV出力</button></div>
+      <div id="hsAdmin" class="hidden"><button style="width:100%;margin-top:8px" onclick="exportHistoryAnonCsv()">匿名でCSV出力（集計・発表用）</button>
+        <p class="muted">時間と「協力の状況」は管理者だけに表示されます。集計や発表に使うときは、匿名のCSVを使ってください。</p></div>
     </div>
+    <div id="hsPeople"></div>
     <div id="hsList"></div>
   </section>
 
@@ -1053,13 +1056,45 @@ async function loadHistory() {
   if (f > t) { msg("「から」の日付が「まで」より後になっています", "err"); return; }
   try {
     const r = await callApi("fetch_records", { from: document.getElementById("hsFrom").value, to: document.getElementById("hsTo").value });
-    historyRows = r.rows.sort((a, b) => String(b["保存時刻"]).localeCompare(String(a["保存時刻"])));
+    historyRows = r.rows;
+    historyPeople = {};
+    const isAdmin = !!currentUserInfo().isAdmin;
+    document.getElementById("hsAdmin").classList.toggle("hidden", !isAdmin);
+    if (isAdmin) {
+      // 紙の点検と補充（タイマーで測った分）も、管理者の履歴に並べる
+      const d = await callApi("fetch_history_detail", { from: f, to: t });
+      historyPeople = d.people;
+      historyRows = historyRows.concat(d.rows.map(x => ({ _timer: true, "点検ID": x["記録ID"], "点検日": x["作業日"], "種別名": x["種別名"], "点検者": x["氏名"], "区分": x["区分"], "開始時刻": x["開始時刻"],
+        "保存時刻": x["終了時刻"] || x["登録日時"], "所要秒": x["作業秒"], "中断秒": x["中断秒"], "状態": x["状態"] })));
+    }
+    historyRows.sort((a, b) => String(b["保存時刻"]).localeCompare(String(a["保存時刻"])));
     renderHistory();
   } catch (e) { showError(isNetworkError(e) ? new Error("電波がないため履歴を読み込めません") : e); }
 }
+let historyPeople = {};   // 管理者だけ：氏名→研究ID（匿名CSV用）
+// かかった時間（サーバが時間を返すのは管理者だけなので、看護師の画面では空になる）
+function historyTime(r) {
+  if (r["状態"] === "時間不明") return "時間不明";
+  if (r["所要秒"] === "" || r["所要秒"] === undefined) return "";
+  return `${String(r["開始時刻"] || "").slice(11, 16)}〜 ${minSec(Number(r["所要秒"]))}${Number(r["中断秒"]) ? "（中断 " + minSec(Number(r["中断秒"])) + "）" : ""}${r["状態"] === "あとから入力" ? "・あとから入力" : ""}`;
+}
+function renderHistoryPeople() {
+  const by = {};
+  historyRows.forEach(r => {
+    const p = by[r["点検者"]] = by[r["点検者"]] || { app: 0, paper: 0, refill: 0, last: "" };
+    p[!r._timer ? "app" : r["区分"] === "補充" ? "refill" : "paper"]++;
+    if (r["点検日"] > p.last) p.last = r["点検日"];
+  });
+  const names = Object.keys(by).sort((a, b) => a.localeCompare(b, "ja"));
+  document.getElementById("hsPeople").innerHTML = currentUserInfo().isAdmin && names.length ? `<div class="card"><h2>協力の状況（記録の件数）</h2>
+    <table><tr><th>氏名</th><th>アプリの点検</th><th>紙の点検</th><th>補充</th><th>最後の日</th></tr>${names.map(n => `<tr><td>${esc(n)}</td><td>${by[n].app}</td><td>${by[n].paper}</td><td>${by[n].refill}</td><td>${esc(by[n].last.slice(5).replace("-", "/"))}</td></tr>`).join("")}</table>
+    <p class="muted">紙の点検と補充は、タイマーで測った件数です。</p></div>` : "";
+}
 function renderHistory() {
-  document.getElementById("hsList").innerHTML = historyRows.length ? historyRows.map((r, idx) => `
-    <div class="card"><button class="list-btn" onclick="toggleDetail(${idx})"><span>${esc(r["点検日"])} ${esc(r["種別名"])}<br><span class="muted">${esc(r["点検者"])}</span></span>
+  renderHistoryPeople();
+  document.getElementById("hsList").innerHTML = historyRows.length ? historyRows.map((r, idx) => r._timer ? `
+    <div class="card"><b>⏱️ ${esc(r["点検日"])} ${esc(r["種別名"])}</b><div class="muted">${esc(r["点検者"])}／${esc(historyTime(r))}</div></div>` : `
+    <div class="card"><button class="list-btn" onclick="toggleDetail(${idx})"><span>${esc(r["点検日"])} ${esc(r["種別名"])}<br><span class="muted">${esc(r["点検者"])}${historyTime(r) ? "／" + esc(historyTime(r)) : ""}</span></span>
       <span class="badge ${r["総合判定"] === "異常あり" ? "b-exp" : "b-ok"}">${esc(r["総合判定"])}</span></button>
       ${r["異常項目"] ? `<div>異常：${esc(r["異常項目"])}</div>` : ""}${r["期限切れ件数"] ? `<div>期限切れ：${esc(r["期限切れ件数"])}件</div>` : ""}${r["備考"] ? `<div class="muted">備考：${esc(r["備考"])}</div>` : ""}
       <div id="hd-${idx}" class="hidden"></div></div>`).join("") : '<div class="card muted">記録はありません</div>';
@@ -1079,10 +1114,22 @@ function downloadCsv(filename, header, rows) {
   a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
   a.download = filename; a.click();
 }
-function exportHistoryCsv() {
+function historyCsv(kind, cols, rows) {
   if (!historyRows.length) { msg("先に「表示」を押してください", "err"); return; }
-  const cols = ["点検ID", "点検日", "種別名", "点検者", "保存時刻", "総合判定", "異常件数", "異常項目", "期限切れ件数", "期限切れ見逃し件数", "期限間近件数", "備考"];
-  downloadCsv(`点検履歴_${document.getElementById("hsFrom").value}_${document.getElementById("hsTo").value}.csv`, cols, historyRows.map(r => cols.map(c => r[c])));
+  downloadCsv(`点検履歴${kind}_${document.getElementById("hsFrom").value}_${document.getElementById("hsTo").value}.csv`, cols, rows.map(r => cols.map(c => r[c])));
+}
+const HISTORY_TIME_COLS = ["記録方法", "開始時刻", "保存時刻", "所要秒", "中断秒", "時間の状態"];
+function historyCsvRows() {
+  return historyRows.map(r => Object.assign({}, r, { "記録方法": r._timer ? "タイマー" : "アプリ", "時間の状態": r["状態"] || "" }));
+}
+function exportHistoryCsv() {
+  const time = currentUserInfo().isAdmin ? HISTORY_TIME_COLS : ["保存時刻"];
+  historyCsv("", ["点検ID", "点検日", "種別名", "点検者"].concat(time, ["総合判定", "異常件数", "異常項目", "期限切れ件数", "期限切れ見逃し件数", "期限間近件数", "備考"]), historyCsvRows());
+}
+// 匿名：氏名を研究IDに置き換える。備考や異常の内容は、文の中に名前が入ることがあるので出さない
+function exportHistoryAnonCsv() {
+  historyCsv("_匿名", ["点検日", "種別名", "研究ID"].concat(HISTORY_TIME_COLS, ["総合判定", "異常件数", "期限切れ件数", "期限切れ見逃し件数", "期限間近件数"]),
+    historyCsvRows().map(r => Object.assign(r, { "研究ID": historyPeople[r["点検者"]] || "不明" })));
 }
 
 // =====================================================================

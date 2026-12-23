@@ -5,7 +5,7 @@
 // ・列は必ず1行目の見出し名で探す（固定の列番号は使わない）
 // ・秘密情報（署名鍵・返却受付キー）は Script Properties にだけ置く
 // =====================================================================
-const GAS_VERSION = "s1.5"; // s1.5(2026-12-23): 点検・補充の時間の記録（タイマー、中断、研究ID、測定期間、出動件数）。点検者ごとの所要時間は管理者以外に返さない / s1.4(2026-12-16): 管理画面にリンク集・記録の確認と修正（操作ログ・期限更新・貸出）・返却キー変更 / s1.3(2026-12-14): 使用期限を品目ごとに複数登録（入庫で追加・使用で削除） / s1.2(2026-12-14): 利用申請と承認、品目・種別・利用者の一括保存（表で編集） / s1.1(2026-12-14): 点検種別・定期予定を管理画面から編集、記録方式（済チェック）追加 / s1.0(2026-12-11): 初版
+const GAS_VERSION = "s1.5"; // s1.5(2026-12-23): 点検・補充の時間の記録（タイマー、中断、研究ID、測定期間、出動件数）。点検者ごとの所要時間は管理者だけが履歴で見られ、集計と匿名CSVは研究IDにする / s1.4(2026-12-16): 管理画面にリンク集・記録の確認と修正（操作ログ・期限更新・貸出）・返却キー変更 / s1.3(2026-12-14): 使用期限を品目ごとに複数登録（入庫で追加・使用で削除） / s1.2(2026-12-14): 利用申請と承認、品目・種別・利用者の一括保存（表で編集） / s1.1(2026-12-14): 点検種別・定期予定を管理画面から編集、記録方式（済チェック）追加 / s1.0(2026-12-11): 初版
 
 // ---------- シート定義（見出しの並び）。新しい列は末尾に足す ----------
 const SHEETS = {
@@ -284,6 +284,7 @@ function doPost(e) {
       case "fetch_table": return fetchTable(req);
       case "save_loans": return saveLoans(req, user);
       case "fetch_timings": return fetchTimings(req);
+      case "fetch_history_detail": return fetchHistoryDetail(req);
       case "save_timing_settings": return saveTimingSettings(req, user);
       case "save_dispatch": return saveDispatch(req, user);
     }
@@ -821,7 +822,7 @@ function rotateReturnKey(admin) {
 
 // =====================================================================
 // 点検・補充の時間（s1.5）：紙の点検はタイマー、アプリの点検は自動で測る
-// ・氏名は残さず研究IDで残す（対応は マスタ_ユーザー の「研究ID」列だけ）
+// ・表には氏名を書かず研究IDで残す（対応は マスタ_ユーザー の「研究ID」列だけ）。氏名と結び付けて見られるのは管理者の履歴画面だけ
 // ・操作ログには書かない（ログの利用者名から研究IDがわかってしまうため）
 // =====================================================================
 const REFILLS = [{ id: "refill_dispatch", name: "出動後の補充" }, { id: "refill_stock", name: "ストックの作り足し" }];
@@ -843,8 +844,8 @@ function timingPhase_(ymd, s) {
 }
 
 // 研究IDを返す。まだなければ作る（withLock の中で呼ぶ）。順番から人がわからないよう、ばらばらの文字にする
-function researchId_(user) {
-  const t = readTable("users");
+function researchId_(user, table) {
+  const t = table || readTable("users");
   const u = t.rows.find(r => String(r["メールアドレス"]).trim().toLowerCase() === user.email);
   if (!u) throw new Error("利用者が見つかりません");
   const cur = String(u["研究ID"] || "").trim();
@@ -852,6 +853,7 @@ function researchId_(user) {
   let id;
   do { id = "S-" + Utilities.getUuid().slice(0, 4); } while (t.rows.some(r => String(r["研究ID"]) === id));
   updateByHeader(t, u._row, { "研究ID": id });
+  u["研究ID"] = id;
   return id;
 }
 
@@ -918,6 +920,22 @@ function fetchTimings(req) {
     .filter(r => inRange(r["作業日"]) && String(r["状態"]) !== "取消");
   const dispatch = readTable("dispatch").rows.map(r => ({ date: toYmd(r["日付"]), n: r["出動件数"] === "" ? "" : Number(r["出動件数"]) })).filter(r => inRange(r.date));
   return ok({ head: SHEETS.timings.head.filter(h => h !== "送信ID"), rows: rows, dispatch: dispatch, settings: timingSettings_() });
+}
+
+// 管理者の履歴画面用：誰が協力してくれたかがわかるよう、タイマーの記録に氏名を付けて返す
+// people は匿名CSVを作るときの「氏名→研究ID」。同じ氏名が2人いて区別できないときは「不明」にする
+function fetchHistoryDetail(req) {
+  return withLock(() => {
+    const users = readTable("users"), people = {}, nameById = {};
+    users.rows.forEach(r => {
+      const name = String(r["氏名"] || ""), id = researchId_({ email: String(r["メールアドレス"]).trim().toLowerCase() }, users);
+      people[name] = people[name] ? "不明" : id;
+      nameById[id] = name;
+    });
+    const all = JSON.parse(fetchTimings(req).getContent()).rows;
+    const rows = all.filter(r => r["方法"] === "タイマー").map(r => { r["氏名"] = nameById[r["研究ID"]] || "不明"; return r; });
+    return ok({ rows: rows, people: people });
+  });
 }
 
 function saveTimingSettings(req, admin) {
