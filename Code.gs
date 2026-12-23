@@ -5,19 +5,21 @@
 // ・列は必ず1行目の見出し名で探す（固定の列番号は使わない）
 // ・秘密情報（署名鍵・返却受付キー）は Script Properties にだけ置く
 // =====================================================================
-const GAS_VERSION = "s1.4"; // s1.4(2026-12-16): 管理画面にリンク集・記録の確認と修正（操作ログ・期限更新・貸出）・返却キー変更 / s1.3(2026-12-14): 使用期限を品目ごとに複数登録（入庫で追加・使用で削除） / s1.2(2026-12-14): 利用申請と承認、品目・種別・利用者の一括保存（表で編集） / s1.1(2026-12-14): 点検種別・定期予定を管理画面から編集、記録方式（済チェック）追加 / s1.0(2026-12-11): 初版
+const GAS_VERSION = "s1.5"; // s1.5(2026-12-23): 点検・補充の時間の記録（タイマー、中断、研究ID、測定期間、出動件数）。点検者ごとの所要時間は管理者だけが履歴で見られ、集計と匿名CSVは研究IDにする / s1.4(2026-12-16): 管理画面にリンク集・記録の確認と修正（操作ログ・期限更新・貸出）・返却キー変更 / s1.3(2026-12-14): 使用期限を品目ごとに複数登録（入庫で追加・使用で削除） / s1.2(2026-12-14): 利用申請と承認、品目・種別・利用者の一括保存（表で編集） / s1.1(2026-12-14): 点検種別・定期予定を管理画面から編集、記録方式（済チェック）追加 / s1.0(2026-12-11): 初版
 
 // ---------- シート定義（見出しの並び）。新しい列は末尾に足す ----------
 const SHEETS = {
-  users:    { name: "マスタ_ユーザー",   head: ["メールアドレス", "氏名", "役割", "パスワードハッシュ", "パスワードソルト", "有効", "登録日", "職種"] },
+  users:    { name: "マスタ_ユーザー",   head: ["メールアドレス", "氏名", "役割", "パスワードハッシュ", "パスワードソルト", "有効", "登録日", "職種", "研究ID"] },
   types:    { name: "マスタ_点検種別",   head: ["種別ID", "名称", "頻度", "並び順", "説明", "有効", "記録方式"] },
   items:    { name: "マスタ_品目",       head: ["品目ID", "種別ID", "区分", "品名", "補足", "定数", "点検方法", "期限管理", "使用期限", "期限更新日", "期限更新者", "並び順", "有効", "期限一覧"] },
   schedule: { name: "マスタ_定期予定",   head: ["予定名", "ルール", "説明", "有効"] },
-  records:  { name: "DB_点検記録",       head: ["点検ID", "点検日", "種別ID", "種別名", "点検者", "開始時刻", "保存時刻", "所要秒", "総合判定", "異常件数", "異常項目", "期限切れ件数", "期限切れ見逃し件数", "期限間近件数", "備考", "詳細データ", "送信ID", "最終修正"] },
+  records:  { name: "DB_点検記録",       head: ["点検ID", "点検日", "種別ID", "種別名", "点検者", "開始時刻", "保存時刻", "所要秒", "総合判定", "異常件数", "異常項目", "期限切れ件数", "期限切れ見逃し件数", "期限間近件数", "備考", "詳細データ", "送信ID", "最終修正", "中断秒"] },
   expiry:   { name: "DB_期限更新",       head: ["日時", "品目ID", "種別ID", "品名", "旧期限", "新期限", "更新者", "理由"] },
   loans:    { name: "DB_貸出",           head: ["貸出ID", "区分", "物品", "番号", "相手先", "貸出日", "貸出者", "返却日", "返却受付者", "付属品確認", "返却経路", "備考", "登録日時"] },
   logs:     { name: "DB_操作ログ",       head: ["日時", "利用者", "操作", "内容"] },
-  links:    { name: "マスタ_リンク",     head: ["リンクID", "名称", "URL", "分類", "説明", "並び順", "有効"] }
+  links:    { name: "マスタ_リンク",     head: ["リンクID", "名称", "URL", "分類", "説明", "並び順", "有効"] },
+  timings:  { name: "DB_作業時間",       head: ["記録ID", "作業日", "研究ID", "測定期間", "方法", "区分", "種別ID", "種別名", "開始時刻", "終了時刻", "中断秒", "作業秒", "状態", "送信ID", "登録日時"] },
+  dispatch: { name: "DB_出動件数",       head: ["日付", "出動件数", "更新日時"] }
 };
 const RETURN_PARTS = ["バックボード本体", "ヘッドイモビ", "ベルト3本", "頸椎カラー"];
 const TOKEN_DAYS = 30;
@@ -252,12 +254,15 @@ function doPost(e) {
     switch (action) {
       case "fetch_master": return fetchMaster(user);
       case "submit_inspection": return submitInspection(req, user);
-      case "fetch_records": return fetchRecords(req);
+      case "fetch_records": return fetchRecords(req, user);
       case "update_expiry": return updateExpiry(req, user);
       case "fetch_loans": return fetchLoans();
       case "save_loan": return saveLoan(req, user);
       case "return_loan": return returnLoan(req, user);
       case "change_password": return changePassword(req, user);
+      case "fetch_timer": return fetchTimer(user);
+      case "submit_timing": return submitTiming(req, user);
+      case "cancel_timing": return cancelTiming(req, user);
     }
 
     // ---- ここから先は管理者のみ ----
@@ -278,6 +283,10 @@ function doPost(e) {
       case "save_links": return saveLinks(req, user);
       case "fetch_table": return fetchTable(req);
       case "save_loans": return saveLoans(req, user);
+      case "fetch_timings": return fetchTimings(req);
+      case "fetch_history_detail": return fetchHistoryDetail(req);
+      case "save_timing_settings": return saveTimingSettings(req, user);
+      case "save_dispatch": return saveDispatch(req, user);
     }
     return ng("不明な操作です: " + action, "bad_request");
   } catch (err) {
@@ -430,7 +439,7 @@ function fetchMaster(user) {
   const schedule = readTable("schedule").rows.map(r => ({
     name: String(r["予定名"]), rule: String(r["ルール"]), desc: String(r["説明"] || ""), active: isOn(r["有効"])
   }));
-  return ok({ types: types, items: items, schedule: schedule, user: user, returnParts: RETURN_PARTS });
+  return ok({ types: types, items: items, schedule: schedule, user: user, returnParts: RETURN_PARTS, timing: timingSettings_() });
 }
 
 // 管理者：品目の追加・変更をまとめて保存（品目IDがあれば更新、なければ新規）
@@ -595,16 +604,22 @@ function submitInspection(req, user) {
 
     const ngList = p.results.filter(x => x.status === "NG").map(x => String(x.name) + (x.note ? "（" + x.note + "）" : ""));
     const started = Number(p.startedAt) || 0, finished = Number(p.finishedAt) || 0;
-    const seconds = started && finished && finished > started ? Math.round((finished - started) / 1000) : "";
+    const paused = Math.min(Math.max(Number(p.pausedMs) || 0, 0), Math.max(finished - started, 0));
+    const seconds = started && finished && finished > started ? Math.round((finished - started - paused) / 1000) : "";
     const id = Utilities.formatDate(new Date(), TZ, "yyyyMMdd-HHmmss") + "-" + Utilities.getUuid().slice(0, 4);
     appendByHeader(rec, {
       "点検ID": id, "点検日": p.date, "種別ID": safe(p.typeId, 30), "種別名": safe(type["名称"]), "点検者": safe(user.name, 50),
       "開始時刻": started ? Utilities.formatDate(new Date(started), TZ, "yyyy-MM-dd HH:mm:ss") : "",
-      "保存時刻": nowStr(), "所要秒": seconds, "総合判定": ngList.length ? "異常あり" : "異常なし",
+      "保存時刻": nowStr(), "所要秒": seconds, "中断秒": Math.round(paused / 1000), "総合判定": ngList.length ? "異常あり" : "異常なし",
       "異常件数": ngList.length, "異常項目": safe(ngList.join(" / "), 2000), "期限切れ件数": expired,
       "期限切れ見逃し件数": missed, "期限間近件数": soon, "備考": safe(p.memo, 1000),
       "詳細データ": safe(JSON.stringify(p.results), 45000), "送信ID": safe(p.clientSubmitId, 80)
     });
+    // 研究用の時間は、氏名のない別の表に研究IDで残す。ここで失敗しても点検の保存は止めない
+    if (p.timing && !checkOnly) {
+      try { appendTiming_(p.timing, { method: "自動", kind: "点検", type: type, date: p.date, submitId: p.clientSubmitId }, user); }
+      catch (e) { writeLog("system", "作業時間の記録失敗", String(e && e.message || e)); }
+    }
     writeLog(user.email, "点検保存", id + " " + type["名称"]);
     if (ngList.length) notifyAdmins("【資機材管理】" + type["名称"] + "点検で異常が報告されました",
       "点検日: " + p.date + "\n点検者: " + user.name + "\n異常項目:\n・" + ngList.join("\n・") + (p.memo ? "\n備考: " + p.memo : ""));
@@ -621,11 +636,13 @@ function notifyAdmins(subject, body) {
 }
 
 // 期間内の点検記録（詳細データ付き）。日付は文字列で比較
-function fetchRecords(req) {
+// 誰が何分かかったかを見せないため、時間の列は管理者にだけ返す
+function fetchRecords(req, user) {
   const from = isYmd(req.from) ? req.from : "0000-00-00", to = isYmd(req.to) ? req.to : "9999-99-99";
   const rows = plainRows(readTable("records").rows).filter(r => {
     const d = toYmd(r["点検日"]); r["点検日"] = d; return d >= from && d <= to;
   });
+  if (!user.isAdmin) rows.forEach(r => { ["開始時刻", "所要秒", "中断秒"].forEach(k => { delete r[k]; }); });
   return ok({ rows: rows });
 }
 
@@ -800,5 +817,170 @@ function rotateReturnKey(admin) {
     props().setProperty("RETURN_KEY", k);
     writeLog(admin.email, "返却キー変更", "");
     return ok({ k: k });
+  });
+}
+
+// =====================================================================
+// 点検・補充の時間（s1.5）：紙の点検はタイマー、アプリの点検は自動で測る
+// ・表には氏名を書かず研究IDで残す（対応は マスタ_ユーザー の「研究ID」列だけ）。氏名と結び付けて見られるのは管理者の履歴画面だけ
+// ・操作ログには書かない（ログの利用者名から研究IDがわかってしまうため）
+// =====================================================================
+const REFILLS = [{ id: "refill_dispatch", name: "出動後の補充" }, { id: "refill_stock", name: "ストックの作り足し" }];
+// 完了＝そのまま使える。ほかは集計から外す
+const TIMING_STATES = ["完了", "あとから入力", "時間不明", "まとめ入力"];
+const TIMING_DATES = ["paperFrom", "paperTo", "appFrom", "appTo"];
+
+function timingSettings_() {
+  let s = {};
+  try { s = JSON.parse(props().getProperty("TIMING_SETTINGS") || "{}"); } catch (e) { s = {}; }
+  const out = { longMin: Number(s.longMin) || 30 };
+  TIMING_DATES.forEach(k => { out[k] = isYmd(s[k]) ? s[k] : ""; });
+  return out;
+}
+function timingPhase_(ymd, s) {
+  if (s.paperFrom && ymd >= s.paperFrom && ymd <= s.paperTo) return "紙";
+  if (s.appFrom && ymd >= s.appFrom && ymd <= s.appTo) return "アプリ";
+  return "期間外";
+}
+
+// 研究IDを返す。まだなければ作る（withLock の中で呼ぶ）。順番から人がわからないよう、ばらばらの文字にする
+function researchId_(user, table) {
+  const t = table || readTable("users");
+  const u = t.rows.find(r => String(r["メールアドレス"]).trim().toLowerCase() === user.email);
+  if (!u) throw new Error("利用者が見つかりません");
+  const cur = String(u["研究ID"] || "").trim();
+  if (cur) return cur;
+  let id;
+  do { id = "S-" + Utilities.getUuid().slice(0, 4); } while (t.rows.some(r => String(r["研究ID"]) === id));
+  updateByHeader(t, u._row, { "研究ID": id });
+  u["研究ID"] = id;
+  return id;
+}
+
+// タイマー専用ページ用。期限や点検結果は返さない（紙の期間に見えると、紙での見落としの数が変わるため）
+function fetchTimer(user) {
+  const types = readTable("types").rows.filter(r => isOn(r["有効"]) && String(r["記録方式"] || "") !== "済チェック")
+    .sort((a, b) => (Number(a["並び順"]) || 0) - (Number(b["並び順"]) || 0))
+    .map(r => ({ id: String(r["種別ID"]), name: String(r["名称"]), daily: String(r["頻度"]).trim() === "毎日" }));
+  return ok({ name: user.name, types: types, refills: REFILLS, settings: timingSettings_() });
+}
+
+// 1件を書き込む（withLock の中で呼ぶ）。x は端末から届いた値なので必ず確かめる
+function appendTiming_(x, o, user) {
+  const start = Number(x.startedAt) || 0, end = Number(x.finishedAt) || 0;
+  let state = TIMING_STATES.indexOf(x.state) >= 0 ? x.state : "時間不明";
+  if (!start || start > Date.now() + 10 * 60000) throw new Error("開始時刻が正しくありません");
+  const startYmd = Utilities.formatDate(new Date(start), TZ, "yyyy-MM-dd");
+  const date = o.date || startYmd;
+  // 別の日の分を入力したときは、その場で点検した時間ではない
+  if (state === "完了" && startYmd !== date) state = "まとめ入力";
+  const paused = Math.max(Number(x.pausedMs) || 0, 0);
+  const valid = end > start && end - start < 86400000 && paused <= end - start;
+  if (!valid && state !== "時間不明") throw new Error("終了時刻が正しくありません");
+  const known = state !== "時間不明";
+  const stamp = v => Utilities.formatDate(new Date(v), TZ, "yyyy-MM-dd HH:mm:ss");
+  appendByHeader(readTable("timings"), {
+    "記録ID": "T" + Utilities.getUuid().slice(0, 13), "作業日": date, "研究ID": researchId_(user), "測定期間": timingPhase_(date, timingSettings_()),
+    "方法": o.method, "区分": o.kind, "種別ID": safe(o.type["種別ID"], 40), "種別名": safe(o.type["名称"], 100),
+    "開始時刻": stamp(start), "終了時刻": known ? stamp(end) : "", "中断秒": known ? Math.round(paused / 1000) : "",
+    "作業秒": known ? Math.round((end - start - paused) / 1000) : "", "状態": state, "送信ID": safe(o.submitId, 80), "登録日時": nowStr()
+  });
+}
+
+function submitTiming(req, user) {
+  const x = req.timing || {};
+  if (!String(x.clientSubmitId || "")) return ng("送信IDがありません");
+  return withLock(() => {
+    if (readTable("timings").rows.some(r => String(r["送信ID"]) === String(x.clientSubmitId))) return ok({ duplicate: true });
+    const refill = REFILLS.find(r => r.id === x.typeId);
+    const type = refill ? { "種別ID": refill.id, "名称": refill.name } : readTable("types").rows.find(r => String(r["種別ID"]) === String(x.typeId));
+    if (!type) return ng("点検の種類が見つかりません: " + x.typeId);
+    appendTiming_(x, { method: "タイマー", kind: refill ? "補充" : "点検", type: type, submitId: x.clientSubmitId }, user);
+    return ok({});
+  });
+}
+
+// 「取り消す」を押したとき。自分の記録だけ。行は消さず「取消」にする
+function cancelTiming(req, user) {
+  return withLock(() => {
+    const t = readTable("timings");
+    const row = t.rows.find(r => String(r["送信ID"]) === String(req.clientSubmitId || "-"));
+    if (!row) return ok({ found: false });
+    if (String(row["方法"]) !== "タイマー" || String(row["研究ID"]) !== researchId_(user)) return ng("自分の記録だけ取り消せます", "forbidden");
+    updateByHeader(t, row._row, { "状態": "取消" });
+    return ok({ found: true });
+  });
+}
+
+// 管理者：集計とCSVのもとになる記録。氏名は返さない
+function fetchTimings(req) {
+  const from = isYmd(req.from) ? req.from : "0000-00-00", to = isYmd(req.to) ? req.to : "9999-99-99";
+  const inRange = d => d >= from && d <= to;
+  const rows = plainRows(readTable("timings").rows).map(r => { r["作業日"] = toYmd(r["作業日"]); delete r["送信ID"]; return r; })
+    .filter(r => inRange(r["作業日"]) && String(r["状態"]) !== "取消");
+  const dispatch = readTable("dispatch").rows.map(r => ({ date: toYmd(r["日付"]), n: r["出動件数"] === "" ? "" : Number(r["出動件数"]) })).filter(r => inRange(r.date));
+  return ok({ head: SHEETS.timings.head.filter(h => h !== "送信ID"), rows: rows, dispatch: dispatch, settings: timingSettings_() });
+}
+
+// 管理者の履歴画面用：誰が協力してくれたかがわかるよう、タイマーの記録に氏名を付けて返す
+// people は匿名CSVを作るときの「氏名→研究ID」。同じ氏名が2人いて区別できないときは「不明」にする
+function fetchHistoryDetail(req) {
+  return withLock(() => {
+    const users = readTable("users"), people = {}, nameById = {};
+    users.rows.forEach(r => {
+      const name = String(r["氏名"] || ""), id = researchId_({ email: String(r["メールアドレス"]).trim().toLowerCase() }, users);
+      people[name] = people[name] ? "不明" : id;
+      nameById[id] = name;
+    });
+    const all = JSON.parse(fetchTimings(req).getContent()).rows;
+    const rows = all.filter(r => r["方法"] === "タイマー").map(r => { r["氏名"] = nameById[r["研究ID"]] || "不明"; return r; });
+    return ok({ rows: rows, people: people });
+  });
+}
+
+function saveTimingSettings(req, admin) {
+  const s = req.settings || {}, out = {};
+  for (let i = 0; i < TIMING_DATES.length; i++) {
+    const v = String(s[TIMING_DATES[i]] || "");
+    if (v && !isYmd(v)) return ng("日付が正しくありません");
+    out[TIMING_DATES[i]] = v;
+  }
+  if (!out.paperFrom !== !out.paperTo || !out.appFrom !== !out.appTo) return ng("始まりの日と終わりの日を両方入れてください");
+  if (out.paperFrom > out.paperTo || out.appFrom > out.appTo) return ng("終わりの日が始まりの日より前になっています");
+  if (out.paperFrom && out.appFrom && out.paperFrom <= out.appTo && out.appFrom <= out.paperTo) return ng("紙の期間とアプリの期間が重なっています");
+  const m = Number(s.longMin);
+  if (!isFinite(m) || m < 5 || m > 240) return ng("確認を出す時間は5〜240分で入れてください");
+  out.longMin = Math.round(m);
+  return withLock(() => {
+    props().setProperty("TIMING_SETTINGS", JSON.stringify(out));
+    // 期間を直したら、保存済みの記録の「測定期間」もそろえる
+    const t = readTable("timings");
+    t.rows.forEach(r => {
+      const ph = timingPhase_(toYmd(r["作業日"]), out);
+      if (String(r["測定期間"]) !== ph) updateByHeader(t, r._row, { "測定期間": ph });
+    });
+    writeLog(admin.email, "測定期間の設定", JSON.stringify(out));
+    return ok({ settings: out });
+  });
+}
+
+function saveDispatch(req, admin) {
+  const list = Array.isArray(req.list) ? req.list : [];
+  if (!list.length) return ng("保存する行がありません");
+  for (let k = 0; k < list.length; k++) {
+    const n = list[k].n;
+    if (!isYmd(list[k].date)) return ng((k + 1) + "行目：日付が正しくありません");
+    if (n !== "" && !/^\d{1,2}$/.test(String(n))) return ng((k + 1) + "行目：出動件数は0以上の数字で入れてください");
+  }
+  return withLock(() => {
+    const t = readTable("dispatch");
+    list.forEach(x => {
+      const data = { "出動件数": x.n === "" ? "" : Number(x.n), "更新日時": nowStr() };
+      const row = t.rows.find(r => toYmd(r["日付"]) === x.date);
+      if (row) updateByHeader(t, row._row, data);
+      else { appendByHeader(t, Object.assign({ "日付": x.date }, data)); t.rows.push({ _row: t.sheet.getLastRow(), "日付": x.date }); }
+    });
+    writeLog(admin.email, "出動件数保存", list.length + "日分");
+    return ok({ saved: list.length });
   });
 }
