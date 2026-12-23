@@ -5,11 +5,12 @@
 // ・列は必ず1行目の見出し名で探す（固定の列番号は使わない）
 // ・秘密情報（署名鍵・返却受付キー）は Script Properties にだけ置く
 // =====================================================================
-const GAS_VERSION = "s1.6"; // s1.6(2026-12-23): 職種に関係なく利用者ごとに足せる権限（役割は「一般」「管理者」）と職員ID（6桁）、利用者の保存は全行を確かめてから書く / s1.5(2026-12-23): 点検・補充の時間の記録（タイマー、中断、研究ID、測定期間、出動件数）。点検者ごとの所要時間は管理者だけが履歴で見られ、集計と匿名CSVは研究IDにする / s1.4(2026-12-16): 管理画面にリンク集・記録の確認と修正（操作ログ・期限更新・貸出）・返却キー変更 / s1.3(2026-12-14): 使用期限を品目ごとに複数登録（入庫で追加・使用で削除） / s1.2(2026-12-14): 利用申請と承認、品目・種別・利用者の一括保存（表で編集） / s1.1(2026-12-14): 点検種別・定期予定を管理画面から編集、記録方式（済チェック）追加 / s1.0(2026-12-11): 初版
+const GAS_VERSION = "s1.8"; // s1.8(2026-12-23): 利用登録の承認制と自動の切り替え、在庫管理の登録（職員IDと氏名）、承認待ちの件数 / s1.6(2026-12-23): 職種に関係なく利用者ごとに足せる権限（役割は「一般」「管理者」）と職員ID（6桁）、利用者の保存は全行を確かめてから書く / s1.5(2026-12-23): 点検・補充の時間の記録（タイマー、中断、研究ID、測定期間、出動件数）。点検者ごとの所要時間は管理者だけが履歴で見られ、集計と匿名CSVは研究IDにする / s1.4(2026-12-16): 管理画面にリンク集・記録の確認と修正（操作ログ・期限更新・貸出）・返却キー変更 / s1.3(2026-12-14): 使用期限を品目ごとに複数登録（入庫で追加・使用で削除） / s1.2(2026-12-14): 利用申請と承認、品目・種別・利用者の一括保存（表で編集） / s1.1(2026-12-14): 点検種別・定期予定を管理画面から編集、記録方式（済チェック）追加 / s1.0(2026-12-11): 初版
 
 // ---------- シート定義（見出しの並び）。新しい列は末尾に足す ----------
 const SHEETS = {
   users:    { name: "マスタ_ユーザー",   head: ["メールアドレス", "氏名", "役割", "パスワードハッシュ", "パスワードソルト", "有効", "登録日", "職種", "研究ID", "職員ID", "追加権限"] },
+  staff:    { name: "マスタ_職員",       head: ["職員ID", "氏名", "職種", "有効", "登録日"] },
   types:    { name: "マスタ_点検種別",   head: ["種別ID", "名称", "頻度", "並び順", "説明", "有効", "記録方式"] },
   items:    { name: "マスタ_品目",       head: ["品目ID", "種別ID", "区分", "品名", "補足", "定数", "点検方法", "期限管理", "使用期限", "期限更新日", "期限更新者", "並び順", "有効", "期限一覧"] },
   schedule: { name: "マスタ_定期予定",   head: ["予定名", "ルール", "説明", "有効"] },
@@ -195,6 +196,13 @@ function staffIdOf_(u) {
   const v = String(u["職員ID"] === undefined || u["職員ID"] === null ? "" : u["職員ID"]).trim();
   return /^\d{1,6}$/.test(v) ? v.padStart(6, "0") : "";
 }
+// 職員IDから人を引く（在庫管理で「誰がしたか」を残すとき用）。有効な人だけ。いなければ null
+function staffById_(id) {
+  if (!validStaffId(id)) return null;
+  const f = r => staffIdOf_(r) === String(id) && isOn(r["有効"]);
+  const u = readTable("users").rows.find(f) || readTable("staff").rows.find(f);
+  return u ? { name: String(u["氏名"]), job: String(u["職種"] || "") } : null;
+}
 function validStaffId(v) { return /^\d{6}$/.test(String(v)); }
 
 // =====================================================================
@@ -270,7 +278,9 @@ function doPost(e) {
     if (action === "bootstrap_status") return ok({ needsAdmin: readTable("users").rows.length === 0 });
     if (action === "bootstrap_admin") return bootstrapAdmin(req);
     if (action === "login") return login(req);
+    if (action === "signup_info") return ok({ signup: signupSettings_() });
     if (action === "request_access") return requestAccess(req);
+    if (action === "request_staff") return requestStaff(req);
     if (action === "return_check") return ok({ valid: checkReturnKey(req.k), parts: RETURN_PARTS });
     if (action === "qr_return") return qrReturn(req);
 
@@ -298,6 +308,8 @@ function doPost(e) {
       case "fetch_users": return fetchUsers();
       case "save_user": return saveUsers({ list: [req] }, user);
       case "save_users": return saveUsers(req, user);
+      case "save_staff": return saveStaff(req, user);
+      case "save_signup_settings": return saveSignupSettings(req, user);
       case "save_item": return saveItems({ list: [req.item || {}] }, user);
       case "save_items": return saveItems(req, user);
       case "save_type": return saveTypes({ list: [req.type || {}] }, user);
@@ -383,10 +395,42 @@ function changePassword(req, user) {
 function userStatus(v) { return String(v).trim() === "申請中" ? "申請中" : isOn(v) ? "有効" : "停止"; }
 function fetchUsers() {
   return ok({ rows: readTable("users").rows.map(r => ({ email: String(r["メールアドレス"]), name: String(r["氏名"]), role: roleOf_(r["役割"]), job: String(r["職種"] || ""),
-    status: userStatus(r["有効"]), registered: toYmd(r["登録日"]), staffId: staffIdOf_(r), perms: permsOf_(r, false) })), permNames: PERMS });
+    status: userStatus(r["有効"]), registered: toYmd(r["登録日"]), staffId: staffIdOf_(r), perms: permsOf_(r, false) })), permNames: PERMS,
+    staff: readTable("staff").rows.map(r => ({ staffId: staffIdOf_(r), name: String(r["氏名"]), job: String(r["職種"] || ""), status: userStatus(r["有効"]), registered: toYmd(r["登録日"]) })),
+    signup: signupSettings_() });
 }
 
-// 利用申請（ログイン不要）。「申請中」で名簿に入り、管理者が承認すると使えるようになる
+// ---------- 登録の受け付け方（s1.8） ----------
+// appAuto：アプリの登録を承認なしで有効にする。staffAuto：在庫管理の登録も同じ。
+// staffOpen：本物の職員IDを受け付ける（病院の番号を保存してよいと確認できるまで閉じておく）。どれも最初は false
+const PRACTICE_STAFF_ID = "999999"; // 練習用。受付が閉じていても登録でき、何度でも登録し直せる
+const SIGNUP_KEYS = ["appAuto", "staffOpen", "staffAuto"];
+function signupSettings_() {
+  let s = {};
+  try { s = JSON.parse(props().getProperty("SIGNUP_SETTINGS") || "{}"); } catch (e) { s = {}; }
+  const out = {};
+  SIGNUP_KEYS.forEach(k => { out[k] = s[k] === true; });
+  return out;
+}
+function saveSignupSettings(req, admin) {
+  const x = req.settings || {}, out = {};
+  SIGNUP_KEYS.forEach(k => { out[k] = x[k] === true; });
+  return withLock(() => {
+    props().setProperty("SIGNUP_SETTINGS", JSON.stringify(out));
+    writeLog(admin.email, "登録の受け付け方", "アプリ:" + (out.appAuto ? "自動" : "承認") + "／在庫管理:" + (out.staffAuto ? "自動" : "承認") + "／職員ID:" + (out.staffOpen ? "受付中" : "練習用のみ"));
+    return ok({ signup: out });
+  });
+}
+// いたずらで名簿が埋まらないよう、承認待ちは同時に30件、1日の登録は50件まで
+function signupFull_(rows) {
+  const today = todayYmd();
+  return rows.filter(r => String(r["有効"]).trim() === "申請中").length >= 30 || rows.filter(r => toYmd(r["登録日"]) === today).length >= 50;
+}
+function pendingCount_() {
+  return ["users", "staff"].reduce((n, k) => n + readTable(k).rows.filter(r => String(r["有効"]).trim() === "申請中").length, 0);
+}
+
+// アプリの利用登録（ログイン不要）。承認制なら「申請中」で名簿に入り、管理者が承認すると使えるようになる
 function requestAccess(req) {
   const email = String(req.email || "").trim().toLowerCase();
   if (!/^[^@\s]+@[^@\s]+$/.test(email)) return ng("メールアドレスの形が正しくありません");
@@ -395,14 +439,68 @@ function requestAccess(req) {
   return withLock(() => {
     const t = readTable("users");
     if (t.rows.some(r => String(r["メールアドレス"]).trim().toLowerCase() === email)) return ng("このメールアドレスは登録済みか、申請中です。管理者に確認してください。");
-    // いたずらで名簿が埋まらないよう、承認待ちは同時に30件まで
-    if (t.rows.filter(r => String(r["有効"]).trim() === "申請中").length >= 30) return ng("申請が混み合っています。管理者に直接連絡してください。");
+    if (signupFull_(t.rows)) return ng("申請が混み合っています。管理者に直接連絡してください。");
+    const auto = signupSettings_().appAuto;
     const salt = Utilities.getUuid();
     appendByHeader(t, { "メールアドレス": safe(email), "氏名": safe(req.name, 50), "役割": "一般", "職種": safe(req.job, 30),
-      "パスワードハッシュ": hashPassword(req.password, salt), "パスワードソルト": salt, "有効": "申請中", "登録日": todayYmd() });
-    writeLog(email, "利用申請", String(req.name).slice(0, 50));
-    notifyAdmins("【資機材管理】利用申請が届きました", "氏名: " + req.name + "\n職種: " + (req.job || "") + "\nメール: " + email + "\n\nアプリの「管理」→「利用者」で承認してください。");
-    return ok({});
+      "パスワードハッシュ": hashPassword(req.password, salt), "パスワードソルト": salt, "有効": auto ? "○" : "申請中", "登録日": todayYmd() });
+    writeLog(email, auto ? "利用登録（自動）" : "利用申請", String(req.name).slice(0, 50));
+    notifyAdmins(auto ? "【資機材管理】新しい利用登録がありました" : "【資機材管理】利用申請が届きました",
+      "氏名: " + String(req.name).slice(0, 50) + "\n職種: " + String(req.job || "").slice(0, 30) + "\nメール: " + email.slice(0, 200) + "\n\n" +
+      (auto ? "自動で使えるようになっています。心当たりがない人は、アプリの「管理」→「利用者」で停止してください。" : "アプリの「管理」→「利用者」で承認してください。"));
+    return ok({ auto: auto });
+  });
+}
+
+// 在庫管理の登録（ログイン不要）。職員IDと氏名だけ。アプリへのログインはできない
+function requestStaff(req) {
+  const id = String(req.staffId || "").trim(), name = String(req.name || "").trim();
+  if (!validStaffId(id)) return ng("職員IDは6桁の数字で入れてください");
+  if (!name) return ng("氏名を入力してください");
+  const practice = id === PRACTICE_STAFF_ID;
+  return withLock(() => {
+    const s = signupSettings_();
+    if (!s.staffOpen && !practice) return ng("職員IDの受付はまだ始まっていません。練習用の番号（" + PRACTICE_STAFF_ID + "）だけ登録できます。");
+    const t = readTable("staff");
+    const row = t.rows.find(r => staffIdOf_(r) === id);
+    if (!practice && (row || staffById_(id))) return ng("この職員IDは登録済みか、申請中です。管理者に確認してください。");
+    if (!row && signupFull_(t.rows)) return ng("申請が混み合っています。管理者に直接連絡してください。");
+    const data = { "職員ID": "'" + id, "氏名": safe(name, 50), "職種": safe(req.job, 30), "有効": s.staffAuto ? "○" : "申請中", "登録日": todayYmd() };
+    if (row) updateByHeader(t, row._row, data); else appendByHeader(t, data);
+    // 操作ログとメールには、職員IDの番号を書かない
+    writeLog("在庫管理の登録", s.staffAuto ? "登録（自動）" : "申請", name.slice(0, 50) + (practice ? "（練習用）" : ""));
+    if (!practice) notifyAdmins(s.staffAuto ? "【資機材管理】在庫管理に新しい登録がありました" : "【資機材管理】在庫管理の登録申請が届きました",
+      "氏名: " + name.slice(0, 50) + "\n職種: " + String(req.job || "").slice(0, 30) + "\n\nアプリの「管理」→「利用者」で確認してください。");
+    return ok({ auto: s.staffAuto });
+  });
+}
+
+// 管理者：在庫管理の職員IDの一覧をまとめて保存。職員IDで行を探す（番号を間違えた行は停止にして、新しい行を足す）
+function saveStaff(req, admin) {
+  const list = Array.isArray(req.list) ? req.list : [];
+  if (!list.length) return ng("保存する行がありません");
+  return withLock(() => {
+    const t = readTable("staff");
+    const users = readTable("users").rows.filter(r => isOn(r["有効"])).map(staffIdOf_);
+    const plans = [], seen = {};
+    for (let k = 0; k < list.length; k++) {
+      const x = list[k], n = (list.length > 1 ? (k + 1) + "行目：" : "");
+      const id = String(x.staffId || "").trim();
+      if (!validStaffId(id)) return ng(n + "職員IDは6桁の数字で入れてください");
+      if (!String(x.name || "").trim()) return ng(n + "氏名を入力してください");
+      const row = t.rows.find(r => staffIdOf_(r) === id);
+      if (seen[id] || (x.isNew && row)) return ng(n + "この職員IDは登録済みです");
+      seen[id] = true;
+      const status = ["有効", "停止", "申請中"].indexOf(x.status) >= 0 ? x.status : "停止";
+      if (status === "有効" && users.indexOf(id) >= 0) return ng(n + "この職員IDは「アプリの利用者」に登録済みです。そのままで在庫管理にも使えます");
+      plans.push({ row: row ? row._row : 0, id: id, status: status, data: { "氏名": safe(x.name, 50), "職種": safe(x.job, 30), "有効": status === "有効" ? "○" : status === "申請中" ? "申請中" : "" } });
+    }
+    plans.forEach(p => {
+      if (p.row) updateByHeader(t, p.row, p.data);
+      else appendByHeader(t, Object.assign({ "職員ID": "'" + p.id, "登録日": todayYmd() }, p.data));
+      writeLog(admin.email, "在庫管理の職員を保存", p.data["氏名"] + " " + p.status);
+    });
+    return ok({ saved: plans.length });
   });
 }
 
@@ -489,7 +587,8 @@ function fetchMaster(user) {
   const schedule = readTable("schedule").rows.map(r => ({
     name: String(r["予定名"]), rule: String(r["ルール"]), desc: String(r["説明"] || ""), active: isOn(r["有効"])
   }));
-  return ok({ types: types, items: items, schedule: schedule, user: user, returnParts: RETURN_PARTS, timing: timingSettings_() });
+  // 承認待ちの件数は管理者にだけ返す
+  return ok({ pending: user.isAdmin ? pendingCount_() : 0, types: types, items: items, schedule: schedule, user: user, returnParts: RETURN_PARTS, timing: timingSettings_() });
 }
 
 // 管理者：品目の追加・変更をまとめて保存（品目IDがあれば更新、なければ新規）
