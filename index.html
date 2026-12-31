@@ -102,26 +102,51 @@ input[type="date"] { display:block; min-width:0; max-width:100%; text-align:left
   <!-- ===== ログイン ===== -->
   <section id="v-login" class="card hidden">
     <h2>ログイン</h2>
-    <div class="hint">管理者から受け取ったメールアドレスとパスワードを入れて「ログイン」を押してください。</div>
+    <div class="hint">登録したメールアドレスとパスワードを入れて「ログイン」を押してください。</div>
     <label>メールアドレス</label><input id="lgEmail" type="email" autocomplete="username">
     <label>パスワード</label><input id="lgPass" type="password" autocomplete="current-password">
     <div style="margin-top:14px"><button class="primary" style="width:100%" onclick="doLogin()">ログイン</button></div>
+    <p class="muted">パスワードを忘れたときは、管理者に再設定を頼んでください。</p>
     <hr style="border:none;border-top:1px solid var(--line);margin:20px 0">
     <h2>はじめての方</h2>
-    <p>まだアカウントがない方は、こちらから利用を申請してください。管理者が承認すると使えるようになります。</p>
-    <button style="width:100%" onclick="show('request')">📝 利用を申請する</button>
-    <p class="muted">パスワードを忘れたときは、管理者に再設定を頼んでください。</p>
+    <button class="list-btn" onclick="openSignup('request')"><span><b>📝 アプリの利用登録</b><br><span class="muted">点検・期限・貸出を使う方（メールアドレスで登録）</span></span><span>›</span></button>
+    <button class="list-btn" onclick="openSignup('staff')"><span><b>📦 在庫管理の登録</b><br><span class="muted">在庫の補充・取り出しをする方（職員IDで登録）</span></span><span>›</span></button>
   </section>
 
-  <!-- ===== 利用申請（ログイン不要） ===== -->
+  <!-- ===== アプリの利用登録（ログイン不要） ===== -->
   <section id="v-request" class="card hidden">
-    <h2>📝 利用申請</h2>
-    <div class="hint">次の4つを入れて「申請する」を押してください。管理者にお知らせが届き、承認されるとログインできるようになります。</div>
-    <label>① 氏名</label><input id="rqName" autocomplete="name" placeholder="例 鹿児島 花子">
-    <label>② 職種</label><select id="rqJob"><option>看護師</option><option>医師</option><option>救急救命士</option><option>クラーク</option><option>整備士・CS</option><option>その他</option></select>
-    <label>③ メールアドレス（ログインに使います）</label><input id="rqEmail" type="email" autocomplete="email">
-    <label>④ パスワード（8文字以上・自分で決めます）</label><input id="rqPass" type="password" autocomplete="new-password">
-    <div class="row" style="margin-top:14px"><button onclick="show('login')">戻る</button><button class="primary" onclick="doRequest()">申請する</button></div>
+    <h2>📝 アプリの利用登録</h2>
+    <form onsubmit="event.preventDefault();doRequest()">
+      <label for="rqName">氏名</label><input id="rqName" autocomplete="name" placeholder="例 鹿児島 花子" required maxlength="50">
+      <label for="rqEmail">メールアドレス（ログインに使います）</label><input id="rqEmail" type="email" autocomplete="username" required>
+      <label for="rqPass">パスワード（8文字以上）</label><input id="rqPass" type="password" autocomplete="new-password" minlength="8" maxlength="100" required>
+      <label for="rqPass2">パスワード（確認のためもう一度）</label><input id="rqPass2" type="password" autocomplete="new-password" required>
+      <label style="display:flex;align-items:center;gap:8px"><input type="checkbox" style="width:24px;min-height:24px" onchange="['rqPass','rqPass2'].forEach(i=>document.getElementById(i).type=this.checked?'text':'password')">パスワードを表示する</label>
+      <label for="rqJob">職種（なくても登録できます）</label><select id="rqJob"><option value="">選ばない</option><option>看護師</option><option>医師</option><option>救急救命士</option><option>クラーク</option><option>整備士・CS</option><option>その他</option></select>
+      <p id="rqNote" class="muted"></p>
+      <button id="rqBtn" class="primary" style="width:100%">登録する</button>
+    </form>
+    <button style="width:100%;margin-top:10px" onclick="closeSignup()">戻る</button>
+  </section>
+
+  <!-- ===== 在庫管理の登録（ログイン不要） ===== -->
+  <section id="v-staff" class="card hidden">
+    <h2>📦 在庫管理の登録</h2>
+    <div id="stClosed" class="msg info hidden">今は練習だけできます。職員IDには <b>999999</b> を入れてください。ご自分の職員IDは、受付が始まってから登録してください。</div>
+    <form onsubmit="event.preventDefault();doStaff()">
+      <label for="stId">職員ID（6桁の数字）</label><input id="stId" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="off" required title="6桁の数字">
+      <label for="stName">氏名</label><input id="stName" autocomplete="name" placeholder="例 鹿児島 花子" required maxlength="50">
+      <label for="stJob">職種（なくても登録できます）</label><select id="stJob"></select>
+      <p id="stNote" class="muted"></p>
+      <button id="stBtn" class="primary" style="width:100%">登録する</button>
+    </form>
+    <button style="width:100%;margin-top:10px" onclick="closeSignup()">戻る</button>
+  </section>
+
+  <!-- ===== 登録が終わったあと ===== -->
+  <section id="v-signupdone" class="card hidden">
+    <h2 id="sdTitle"></h2><p id="sdText"></p>
+    <button class="primary" style="width:100%" onclick="closeSignup()">閉じる</button>
   </section>
 
   <!-- ===== 初回だけ：管理者登録 ===== -->
@@ -249,7 +274,7 @@ input[type="date"] { display:block; min-width:0; max-width:100%; text-align:left
         <button id="at-types" onclick="adminTab('types')">点検の種類</button>
         <button id="at-items" onclick="adminTab('items')">品目</button>
         <button id="at-sched" onclick="adminTab('sched')">定期予定</button>
-        <button id="at-users" onclick="adminTab('users')">利用者</button>
+        <button id="at-users" onclick="adminTab('users')">利用者<span id="at-pending" class="badge b-exp hidden"></span></button>
         <button id="at-qr" onclick="adminTab('qr')">返却QR</button>
         <button id="at-research" onclick="adminTab('research')">研究データ</button>
         <button id="at-logs" onclick="adminTab('logs')">記録の確認</button>
@@ -272,7 +297,7 @@ input[type="date"] { display:block; min-width:0; max-width:100%; text-align:left
   <button id="n-expiry" onclick="go('expiry')"><span class="i">⏳</span>期限</button>
   <button id="n-loans" onclick="go('loans')"><span class="i">🔁</span>貸出</button>
   <button id="n-history" onclick="go('history')"><span class="i">📋</span>履歴</button>
-  <button id="n-admin" class="hidden" onclick="go('admin')"><span class="i">⚙️</span>管理</button>
+  <button id="n-admin" class="hidden" onclick="go('admin')"><span class="i">⚙️</span>管理<span id="n-pending" class="badge b-exp hidden"></span></button>
 </nav>
 
 <script src="config.js"></script>
@@ -290,7 +315,7 @@ let curType = null;       // 開いている点検の種別ID
 let expFilter = "exp";
 let historyRows = [];
 
-const VIEWS = ["login", "request", "boot", "menu", "home", "inspect", "expiry", "loans", "history", "admin"];
+const VIEWS = ["login", "request", "staff", "signupdone", "boot", "menu", "home", "inspect", "expiry", "loans", "history", "admin"];
 
 // 使用中の点検の種類だけ（「使わない」にした種類は管理画面以外では出さない）
 function activeTypes() { return master ? master.types.filter(t => t.active !== false) : []; }
@@ -341,6 +366,8 @@ function updateSyncBadge() {
 // 起動・ログイン
 // =====================================================================
 async function start() {
+  // 登録画面へ直接来たとき（#register はアプリ、#staff は在庫管理）
+  if (SIGNUP_HASH[location.hash]) { openSignup(SIGNUP_HASH[location.hash]); return; }
   if (!localStorage.getItem("shizai_token")) {
     show("login");
     try { const r = await callApi("bootstrap_status", {}); if (r.needsAdmin) show("boot"); } catch (e) { /* 電波なし：ログイン画面のまま */ }
@@ -365,17 +392,65 @@ async function doLogin() {
   }
 }
 
-async function doRequest() {
-  const data = { name: document.getElementById("rqName").value.trim(), job: document.getElementById("rqJob").value,
-    email: document.getElementById("rqEmail").value.trim(), password: document.getElementById("rqPass").value };
-  if (!data.name || !data.email || !data.password) { msg("①〜④をすべて入れてください", "err"); return; }
+// ---------- 登録（ログイン不要） ----------
+const SIGNUP_HASH = { "#register": "request", "#staff": "staff" };
+async function openSignup(view) {
+  msg("");
+  document.getElementById("stJob").innerHTML = document.getElementById("rqJob").innerHTML;
+  document.getElementById("rqNote").textContent = document.getElementById("stNote").textContent = "";
+  document.getElementById("nav").classList.add("hidden");
+  document.getElementById("btnMenu").classList.add("hidden");
+  show(view);
   try {
-    await callApi("request_access", data);
-    document.getElementById("rqPass").value = "";
+    const s = (await callApi("signup_info", {})).signup;
+    document.getElementById("rqNote").textContent = s.appAuto ? "登録するとすぐに使えます。" : "登録のあと、管理者が確認すると使えるようになります。";
+    document.getElementById("stNote").textContent = s.staffAuto ? "登録するとすぐに使えます。" : "登録のあと、管理者が確認すると使えるようになります。";
+    document.getElementById("stClosed").classList.toggle("hidden", s.staffOpen);
+  } catch (e) { /* 電波なし：説明が出ないだけで、登録のときに知らせる */ }
+}
+window.addEventListener("hashchange", () => { if (SIGNUP_HASH[location.hash]) start(); });
+function closeSignup() {
+  if (location.hash) history.replaceState(null, "", location.pathname + location.search);
+  msg("");
+  show("login");
+  start();
+}
+function signupDone(title, text) {
+  document.getElementById("sdTitle").textContent = title;
+  document.getElementById("sdText").textContent = text;
+  msg("");
+  show("signupdone");
+}
+function signupError(e) { msg(isNetworkError(e) ? "電波がないため登録できません。電波のある場所でもう一度お試しください。" : e.message, "err"); window.scrollTo(0, 0); }
+
+async function doRequest() {
+  const v = id => document.getElementById(id).value;
+  const data = { name: v("rqName").trim(), job: v("rqJob"), email: v("rqEmail").trim(), password: v("rqPass") };
+  if (!data.name || !data.email || !data.password) { msg("氏名・メールアドレス・パスワードを入れてください", "err"); return; }
+  if (data.password !== v("rqPass2")) { msg("2つのパスワードが違います。もう一度入れてください", "err"); window.scrollTo(0, 0); return; }
+  const btn = document.getElementById("rqBtn");
+  btn.disabled = true;
+  try {
+    const r = await callApi("request_access", data);
+    ["rqPass", "rqPass2"].forEach(i => { document.getElementById(i).value = ""; });
     document.getElementById("lgEmail").value = data.email;
-    show("login");
-    msg("申請しました。管理者が承認したら、そのメールアドレスとパスワードでログインできます。", "ok");
-  } catch (e) { msg(isNetworkError(e) ? "電波がないため申請できません。電波のある場所でもう一度お試しください。" : e.message, "err"); }
+    if (r.auto) signupDone("登録できました", "「閉じる」を押し、登録したメールアドレスとパスワードでログインしてください。");
+    else signupDone("申請を受け付けました", "管理者が確認すると、登録したメールアドレスとパスワードでログインできるようになります。");
+  } catch (e) { signupError(e); } finally { btn.disabled = false; }
+}
+
+async function doStaff() {
+  const v = id => document.getElementById(id).value.trim();
+  const data = { staffId: v("stId"), name: v("stName"), job: v("stJob") };
+  if (!/^\d{6}$/.test(data.staffId) || !data.name) { msg("職員ID（6桁の数字）と氏名を入れてください", "err"); return; }
+  const btn = document.getElementById("stBtn");
+  btn.disabled = true;
+  try {
+    const r = await callApi("request_staff", data);
+    ["stId", "stName"].forEach(i => { document.getElementById(i).value = ""; });
+    if (r.auto) signupDone("登録できました", "在庫管理で、登録した職員IDを使えます。");
+    else signupDone("申請を受け付けました", "管理者が確認すると、在庫管理で職員IDを使えるようになります。");
+  } catch (e) { signupError(e); } finally { btn.disabled = false; }
 }
 
 async function doBootstrap() {
@@ -437,6 +512,7 @@ async function refreshMaster() {
     localStorage.setItem("shizai_master", JSON.stringify(master));
     const u = currentUserInfo(); u.name = r.user.name; u.isAdmin = r.user.isAdmin; u.perms = r.user.perms || [];
     localStorage.setItem("shizai_user", JSON.stringify(u));
+    showPending(r.pending || 0);
     showAdminTabs();
     if (curView === "admin" && !allowedTabs().length) { go("home"); return; }
   } catch (e) {
@@ -1380,21 +1456,69 @@ function renderAdminItems() {
     }, sel);
 }
 
-// ---------- 利用者（表で編集・利用申請の承認） ----------
-let users = [], permNames = {};
+// ---------- 利用者（登録の承認、アプリの利用者、在庫管理の職員ID、登録の受け付け方） ----------
+let users = [], permNames = {}, staffList = [], signup = {}, userTab = "app";
+const USER_TABS = { app: "アプリの利用者", staff: "在庫管理の職員ID", signup: "登録の受け付け方" };
+// 承認待ちの件数を「管理」と「利用者」のボタンに出す
+function showPending(n) {
+  ["n-pending", "at-pending"].forEach(id => { const el = document.getElementById(id); el.textContent = n; el.classList.toggle("hidden", !n); });
+}
 async function loadUsers() {
   document.getElementById("adminBody").innerHTML = '<div class="card muted">読み込み中…</div>';
-  try { const r = await callApi("fetch_users", {}); users = r.rows; permNames = r.permNames; } catch (e) { showError(e); return; }
+  try { const r = await callApi("fetch_users", {}); users = r.rows; permNames = r.permNames; staffList = r.staff; signup = r.signup; } catch (e) { showError(e); return; }
   if (adminCur !== "users") return;
-  const pending = users.filter(u => u.status === "申請中");
-  const pendingHtml = pending.length ? `<div class="msg info"><b>利用申請が ${pending.length} 件あります</b>${pending.map(u => `
-    <div class="row" style="margin-top:8px"><span style="flex:3">${esc(u.name)}（${esc(u.job || "職種なし")}）<br><span class="muted">${esc(u.email)}／${esc(u.registered)}申請</span></span>
-    <button class="primary" style="flex:1" onclick="decideUser('${esc(u.email)}','有効')">承認</button><button style="flex:1" onclick="decideUser('${esc(u.email)}','停止')">却下</button></div>`).join("")}</div>` : "";
-  // 職種は利用申請と同じ選択肢。前に自由に書いた職種も、そのまま選べるように残す
-  const jobs = [""].concat(Array.from(document.getElementById("rqJob").options).map(o => o.value));
-  users.forEach(u => { if (jobs.indexOf(u.job) < 0) jobs.push(u.job); });
+  drawUsers();
+}
+function drawUsers() {
+  // ボタンには行の番号だけを渡す（申請した人が入れた文字を、プログラムとして動かさないため）
+  const wait = (list, kind, line) => list.map((u, k) => u.status !== "申請中" ? "" : `
+    <div class="row" style="margin-top:8px"><span style="flex:1 1 100%">${esc(u.name)}（${esc(u.job || "職種なし")}）<br><span class="muted">${kind === "app" ? "アプリ" : "在庫管理"}／${esc(line(u))}／${esc(u.registered)}申請</span></span>
+    <button class="primary" style="flex:1" onclick="decide('${kind}',${k},'有効')">承認</button><button style="flex:1" onclick="decide('${kind}',${k},'停止')">却下</button></div>`);
+  const all = wait(users, "app", u => u.email).concat(wait(staffList, "staff", u => "職員ID " + u.staffId)).filter(x => x);
+  showPending(all.length);
+  document.getElementById("adminBody").innerHTML = `${all.length ? `<div class="card"><div class="msg info" style="margin:0"><b>登録の申請が ${all.length} 件あります</b>${all.join("")}</div></div>` : ""}
+    <div class="card"><div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px">${Object.keys(USER_TABS).map(t => `<button class="${t === userTab ? "primary" : ""}" onclick="userTab='${t}';drawUsers()">${USER_TABS[t]}</button>`).join("")}</div></div><div id="usBody"></div>`;
+  if (userTab === "app") drawAppUsers();
+  if (userTab === "staff") drawStaff();
+  if (userTab === "signup") drawSignup();
+}
+function jobOptions(list) {
+  // 職種は登録画面と同じ選択肢。前に自由に書いた職種も、そのまま選べるように残す
+  const jobs = Array.from(document.getElementById("rqJob").options).map(o => o.value);
+  list.forEach(u => { if (jobs.indexOf(u.job) < 0) jobs.push(u.job); });
+  return jobs;
+}
+function drawStaff() {
+  drawSheet("usBody", "在庫管理の職員ID",
+    `在庫の補充・取り出しで、誰がしたかを残すための一覧です。ここの人は、ログイン済みの棚の端末で職員IDを入れて使います。自分でアプリにログインすることはできません。<br>・新しい人は「＋ 行を追加」で足すか、本人に登録画面から入れてもらいます<br>・番号を間違えた行は「停止」にして、正しい番号の行を足します<br>・練習用の番号は 999999 です`,
+    [{ key: "name", label: "氏名", width: 120, sticky: true }, { key: "staffId", label: "職員ID（6桁）", type: "num", width: 110, readonly: true },
+     { key: "status", label: "状態", type: "select", options: ["有効", "停止", "申請中"], width: 100 }, { key: "job", label: "職種", type: "select", options: jobOptions(staffList), width: 120 }],
+    staffList.map(u => Object.assign({}, u)),
+    async rows => { await callApi("save_staff", { list: rows.map(r => ({ isNew: !!r._new, staffId: String(r.staffId || "").trim(), name: String(r.name || "").trim(), job: r.job, status: r.status })) }); loadUsers(); },
+    () => ({ name: "", staffId: "", job: "", status: "有効" }));
+}
+function drawSignup() {
+  const base = location.href.replace(/[?#].*$/, "");
+  const pick = (id, on, a, b) => `<select id="${id}"><option value="0" ${on ? "" : "selected"}>${a}</option><option value="1" ${on ? "selected" : ""}>${b}</option></select>`;
+  const link = (title, url) => `<h3>${title}</h3><input readonly value="${esc(url)}" onclick="this.select()"><button style="width:100%;margin-top:8px" onclick="navigator.clipboard.writeText(this.previousElementSibling.value).then(()=>msg('コピーしました','ok'))">URLをコピー</button>`;
+  document.getElementById("usBody").innerHTML = `<div class="card"><h2>登録の受け付け方</h2>
+    <div class="hint">「自動」にすると、登録画面を開けた人は誰でもすぐに使えるようになります。メールアドレスや職員IDが本人のものかは確かめません。迷うときは「管理者が承認」にしてください。</div>
+    <label for="sgApp">アプリの利用登録</label>${pick("sgApp", signup.appAuto, "管理者が承認する", "自動で使えるようにする")}
+    <label for="sgStaff">在庫管理の登録</label>${pick("sgStaff", signup.staffAuto, "管理者が承認する", "自動で使えるようにする")}
+    <label for="sgOpen">職員IDの受付</label>${pick("sgOpen", signup.staffOpen, "練習用の 999999 だけ", "本物の職員IDも受け付ける")}
+    <p class="muted">病院の職員IDを院外のGoogleに保存してよいと確認できてから、本物の受付を始めてください。</p>
+    <button class="primary" style="width:100%" onclick="saveSignup()">保存</button></div>
+    <div class="card"><h2>登録画面のURL</h2><p class="muted">LINEで送ったり、QRコードにして貼ったりできます。</p>${link("アプリの利用登録", base + "#register")}${link("在庫管理の登録", base + "#staff")}</div>`;
+}
+async function saveSignup() {
+  const on = id => document.getElementById(id).value === "1";
+  try { signup = (await callApi("save_signup_settings", { settings: { appAuto: on("sgApp"), staffAuto: on("sgStaff"), staffOpen: on("sgOpen") } })).signup; msg("保存しました", "ok"); drawUsers(); }
+  catch (e) { showError(e); }
+}
+function drawAppUsers() {
+  const jobs = jobOptions(users);
   const isAd = r => r.role === "管理者" ? "できる" : "";
-  drawSheet("adminBody", "利用者と権限",
+  drawSheet("usBody", "アプリの利用者と権限",
     `マスを押して直接書き換え、最後に「まとめて保存」。<br>・新しい人は「＋ 行を追加」で、メールと初期パスワード（8文字以上）を入れます<br>・パスワードを忘れた人は「新しいパスワード」欄に入れて保存すると再設定できます<br>・職員IDは6桁の数字です（練習では 999999）。空欄のままでも使えます<br>・やめた人は状態を「停止」にします。ログインできなくなり、記録は残ります
     <details style="margin-top:8px"><summary>権限の決め方</summary>・<b>管理者</b>：全部できます。利用者の管理とリンク集は管理者だけです<br>・<b>一般</b>：点検・期限・貸出・履歴が使えます。右の4つは、職種に関係なく、任せたい人だけチェックします<br>　<b>点検内容の編集</b>：点検の種類、品目、定期予定を変える<br>　<b>記録の確認</b>：誰がいつ操作したかの記録を見る、貸出の記録を直す<br>　<b>研究データ</b>：集計を見る、時間を測る期間と出動件数を入れる<br>　<b>返却QR</b>：返却用のURLを見る、キーを変える<br>・変えた権限はすぐ効きます。画面のボタンは、本人がアプリを開き直すと変わります</details>`,
     [{ key: "name", label: "氏名", width: 120, sticky: true }, { key: "role", label: "役割", type: "select", options: ["一般", "管理者"], width: 100, redraw: true },
@@ -1412,12 +1536,13 @@ async function loadUsers() {
         perms: Object.keys(permNames).filter(p => r["p_" + p]), password: r.password })) });
       loadUsers();
     },
-    () => ({ name: "", email: "", staffId: "", job: "看護師", role: "一般", status: "有効", password: "" }), pendingHtml);
+    () => ({ name: "", email: "", staffId: "", job: "看護師", role: "一般", status: "有効", password: "" }));
 }
-async function decideUser(email, status) {
-  const u = users.find(x => x.email === email);
+async function decide(kind, k, status) {
+  const u = (kind === "app" ? users : staffList)[k];
   try {
-    await callApi("save_users", { list: [{ email: email, name: u.name, job: u.job, role: "一般", status: status }] });
+    if (kind === "app") await callApi("save_users", { list: [{ email: u.email, name: u.name, job: u.job, role: "一般", status: status }] });
+    else await callApi("save_staff", { list: [{ staffId: u.staffId, name: u.name, job: u.job, status: status }] });
     msg(status === "有効" ? `${u.name} さんを承認しました` : `${u.name} さんの申請を却下しました`, "ok");
     loadUsers();
   } catch (e) { showError(e); }
