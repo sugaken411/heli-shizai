@@ -267,6 +267,7 @@ function expInput(v) {
 function fail(e) {
   if (e.code === "auth") { localStorage.removeItem("shizai_token"); flow = null; needLogin(); }
   message(e.message, "err");
+  if (e.code === "staff") $("msg").firstChild.insertAdjacentHTML("beforeend", '<br><a href="index.html#staff">初めての人は、職員IDと氏名を登録する</a>');
 }
 async function locked(fn) {
   if (busy) return;
