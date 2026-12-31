@@ -1482,7 +1482,7 @@ function renderAdminItems() {
 let users = [], permNames = {}, signup = {}, userTab = "list";
 const USER_TABS = { list: "利用者の一覧", signup: "登録の受け付け方" };
 const USER_FILTERS = { all: ["全員", () => true], on: ["有効な人", r => r.status === "有効"], off: ["停止した人", r => r.status === "停止"],
-  app: ["アプリを使う人", r => !!r.email], stock: ["在庫管理だけの人", r => !r.email] };
+  app: ["アプリを使う人", r => !!r.email], canStock: ["資機材管理ができる人", r => r.status === "有効" && (r.role === "管理者" || (r.perms ? r.perms.indexOf("stock") >= 0 : r.p_stock))], stock: ["在庫管理だけの人", r => !r.email] };
 let userFilter = "all";
 const userView = { sort: "", desc: false, show: r => USER_FILTERS[userFilter][1](r) }; // 並べ替えと絞り込みは、保存した後も保つ
 // 承認待ちの件数を「管理」と「利用者」のボタンに出す
@@ -1498,7 +1498,7 @@ async function loadUsers() {
 function drawUsers() {
   // ボタンには行の番号だけを渡す（申請した人が入れた文字を、プログラムとして動かさないため）
   const all = users.map((u, k) => u.status !== "申請中" ? "" : `
-    <div class="row" style="margin-top:8px"><span style="flex:1 1 100%">${esc(u.name)}（${esc(u.job || "職種なし")}）<br><span class="muted">${u.email ? "アプリ／" + esc(u.email) : "在庫管理だけ"}${u.staffId ? "／職員ID " + esc(u.staffId) : ""}／${esc(u.registered)}申請</span></span>
+    <div class="row" style="margin-top:8px"><span style="flex:1 1 100%">${esc(u.name)}（${esc(u.job || "職種なし")}）<br><span class="muted">${u.email ? "アプリ／" + esc(u.email) : "在庫管理だけ"}${u.staffId ? "／職員ID " + esc(u.staffId) : ""}${u.email && u.perms.indexOf("stock") >= 0 ? "／資機材管理も使う" : ""}／${esc(u.registered)}申請</span></span>
     <button class="primary" style="flex:1" onclick="decide(${k},'有効')">承認</button><button style="flex:1" onclick="decide(${k},'停止')">却下</button></div>`).filter(x => x);
   showPending(all.length);
   document.getElementById("adminBody").innerHTML = `${all.length ? `<div class="card"><div class="msg info" style="margin:0"><b>登録の申請が ${all.length} 件あります</b>${all.join("")}</div></div>` : ""}
@@ -1532,18 +1532,19 @@ async function saveSignup() {
 }
 function drawUserList() {
   const noApp = r => !String(r.email || "").trim();
-  const uses = r => noApp(r) ? "在庫だけ" : r.staffId ? "アプリと在庫" : "アプリ";
-  const perm = r => noApp(r) ? "―" : r.role === "管理者" ? "できる" : "";
+  // 在庫の操作には職員IDが要るので、チェックがあっても番号がない人は、そのことが分かるようにする
+  const uses = r => noApp(r) ? "在庫だけ" : r.staffId && (r.p_stock || r.role === "管理者") ? "アプリと在庫" : r.p_stock && r.role !== "管理者" ? "アプリ（職員IDなし）" : "アプリ";
+  const perm = (r, p) => noApp(r) ? (p === "stock" ? "できる" : "―") : r.role === "管理者" ? "できる" : "";
   const order = { "申請中": "1", "有効": "2", "停止": "3" };
   drawSheet("usBody", "利用者の一覧と権限",
     `見出しを押すと並べ替えられます。マスを押して書き換え、最後に「まとめて保存」。
-    <details style="margin-top:8px"><summary>人の足し方・直し方</summary>・<b>アプリを使う人</b>：「＋ 行を追加」で、氏名、メール、初期パスワード（8文字以上）を入れます<br>・<b>在庫管理だけの人</b>：氏名と職員IDを入れます。ログイン済みの棚の端末で使います<br>・<b>両方使う人</b>：同じ行にメールと職員IDを入れます。在庫だけの人にも、あとからメールとパスワードを足せます<br>・職員IDは6桁の数字です（練習では 999999）<br>・パスワードを忘れた人は「新しいパスワード」に入れて保存します<br>・やめた人は状態を「停止」にします。使えなくなり、記録は残ります</details>
-    <details style="margin-top:8px"><summary>権限の決め方</summary>・<b>管理者</b>：全部できます。利用者の管理とリンク集は管理者だけです<br>・<b>一般</b>：点検・期限・貸出・履歴が使えます。次の4つは、職種に関係なく、任せたい人だけチェックします<br>　<b>点検内容の編集</b>：点検の種類、品目、定期予定を変える<br>　<b>記録の確認</b>：誰がいつ操作したかの記録を見る、貸出の記録を直す<br>　<b>研究データ</b>：集計を見る、時間を測る期間と出動件数を入れる<br>　<b>返却QR</b>：返却用のURLを見る、キーを変える<br>・在庫だけの人はログインしないので、権限は付けられません（「―」と出ます）<br>・変えた権限はすぐ効きます。画面のボタンは、本人がアプリを開き直すと変わります</details>`,
+    <details style="margin-top:8px"><summary>人の足し方・直し方</summary>・<b>アプリを使う人</b>：「＋ 行を追加」で、氏名、メール、初期パスワード（8文字以上）を入れます<br>・<b>在庫管理だけの人</b>：氏名と職員IDを入れます。ログイン済みの棚の端末で使います<br>・<b>両方使う人</b>：同じ行にメールと職員IDを入れ、「資機材管理」にチェックします。在庫だけの人にも、あとからメールとパスワードを足せます<br>・職員IDは6桁の数字です（練習では 999999）<br>・パスワードを忘れた人は「新しいパスワード」に入れて保存します<br>・やめた人は状態を「停止」にします。使えなくなり、記録は残ります</details>
+    <details style="margin-top:8px"><summary>権限の決め方</summary>・<b>管理者</b>：全部できます。利用者の管理とリンク集は管理者だけです<br>・<b>一般</b>：点検・期限・貸出・履歴が使えます。次の5つは、職種に関係なく、任せたい人だけチェックします<br>　<b>資機材管理</b>：在庫の補充・取り出し・返却をする（職員IDも必要です。在庫管理の画面を公開してから効きます）<br>　<b>点検内容の編集</b>：点検の種類、品目、定期予定を変える<br>　<b>記録の確認</b>：誰がいつ操作したかの記録を見る、貸出の記録を直す<br>　<b>研究データ</b>：集計を見る、時間を測る期間と出動件数を入れる<br>　<b>返却QR</b>：返却用のURLを見る、キーを変える<br>・在庫だけの人は、資機材管理だけができます。ほかの権限は、ログインしないので付けられません（「―」と出ます）<br>・変えた権限はすぐ効きます。画面のボタンは、本人がアプリを開き直すと変わります</details>`,
     [{ key: "name", label: "氏名", width: 120, sticky: true },
      { key: "status", label: "状態", type: "select", options: ["有効", "停止", "申請中"], width: 100, sortValue: r => order[r.status] },
      { key: "uses", label: "使うもの", fixed: uses },
      { key: "role", label: "役割", type: "select", options: ["一般", "管理者"], width: 100, redraw: true, fixed: r => noApp(r) ? "―" : "", sortValue: r => noApp(r) ? "" : r.role === "管理者" ? "1" : "2" }]
-      .concat(Object.keys(permNames).map(p => ({ key: "p_" + p, label: permNames[p], type: "check", width: 76, fixed: perm, sortValue: r => noApp(r) ? "" : r.role === "管理者" ? "1" : r["p_" + p] ? "2" : "3" })),
+      .concat(Object.keys(permNames).map(p => ({ key: "p_" + p, label: permNames[p], type: "check", width: 76, redraw: p === "stock", fixed: r => perm(r, p), sortValue: r => noApp(r) ? (p === "stock" ? "2" : "") : r.role === "管理者" ? "1" : r["p_" + p] ? "2" : "3" })),
         [{ key: "staffId", label: "職員ID（6桁）", type: "num", width: 110, redraw: true }, { key: "job", label: "職種", type: "select", options: jobOptions(users), width: 120 },
          { key: "email", label: "メールアドレス", width: 200, redraw: true, readonly: r => !!r.hasMail },
          { key: "password", label: "新しいパスワード", width: 140, placeholder: "変えるときだけ", noSort: true }, { key: "registered", label: "登録日", width: 100, readonly: () => true }]),

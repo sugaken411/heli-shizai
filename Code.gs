@@ -5,7 +5,7 @@
 // ・列は必ず1行目の見出し名で探す（固定の列番号は使わない）
 // ・秘密情報（署名鍵・返却受付キー）は Script Properties にだけ置く
 // =====================================================================
-const GAS_VERSION = "s1.10"; // s1.10(2026-12-31): 利用者を1つの名簿に統合（マスタ_職員 → マスタ_ユーザー。メールのない人は職員IDだけで載る） / s1.8(2026-12-23): 利用登録の承認制と自動の切り替え、在庫管理の登録（職員IDと氏名）、承認待ちの件数 / s1.6(2026-12-23): 職種に関係なく利用者ごとに足せる権限（役割は「一般」「管理者」）と職員ID（6桁）、利用者の保存は全行を確かめてから書く / s1.5(2026-12-23): 点検・補充の時間の記録（タイマー、中断、研究ID、測定期間、出動件数）。点検者ごとの所要時間は管理者だけが履歴で見られ、集計と匿名CSVは研究IDにする / s1.4(2026-12-16): 管理画面にリンク集・記録の確認と修正（操作ログ・期限更新・貸出）・返却キー変更 / s1.3(2026-12-14): 使用期限を品目ごとに複数登録（入庫で追加・使用で削除） / s1.2(2026-12-14): 利用申請と承認、品目・種別・利用者の一括保存（表で編集） / s1.1(2026-12-14): 点検種別・定期予定を管理画面から編集、記録方式（済チェック）追加 / s1.0(2026-12-11): 初版
+const GAS_VERSION = "s1.11"; // s1.11(2026-12-31): 権限に「資機材管理」（在庫の補充・取り出し・返却）を追加。staffById_ が stock（使えるか）を返す / s1.10(2026-12-31): 利用者を1つの名簿に統合（マスタ_職員 → マスタ_ユーザー。メールのない人は職員IDだけで載る） / s1.8(2026-12-23): 利用登録の承認制と自動の切り替え、在庫管理の登録（職員IDと氏名）、承認待ちの件数 / s1.6(2026-12-23): 職種に関係なく利用者ごとに足せる権限（役割は「一般」「管理者」）と職員ID（6桁）、利用者の保存は全行を確かめてから書く / s1.5(2026-12-23): 点検・補充の時間の記録（タイマー、中断、研究ID、測定期間、出動件数）。点検者ごとの所要時間は管理者だけが履歴で見られ、集計と匿名CSVは研究IDにする / s1.4(2026-12-16): 管理画面にリンク集・記録の確認と修正（操作ログ・期限更新・貸出）・返却キー変更 / s1.3(2026-12-14): 使用期限を品目ごとに複数登録（入庫で追加・使用で削除） / s1.2(2026-12-14): 利用申請と承認、品目・種別・利用者の一括保存（表で編集） / s1.1(2026-12-14): 点検種別・定期予定を管理画面から編集、記録方式（済チェック）追加 / s1.0(2026-12-11): 初版
 
 // ---------- シート定義（見出しの並び）。新しい列は末尾に足す ----------
 const SHEETS = {
@@ -175,7 +175,8 @@ function currentUser(token) {
 
 // ---------- 権限（s1.6） ----------
 // 役割は「管理者」と「一般」。管理者は全部できる。一般の人には、職種に関係なく下の権限を1人ずつ足せる（シートの「追加権限」列に名前をカンマ区切りで保存）
-const PERMS = { master: "点検内容の編集", records: "記録の確認", research: "研究データ", qr: "返却QR" };
+const PERMS = { stock: "資機材管理", master: "点検内容の編集", records: "記録の確認", research: "研究データ", qr: "返却QR" };
+// stock（資機材管理）は、在庫の操作で職員IDを入れた本人が使えるかどうか。端末にログインしている人ではなく、staffById_ の stock で見る
 // 操作ごとに必要な権限。ここに無い管理操作（利用者・リンク集など）は管理者だけができる
 const ACTION_PERM = {
   save_item: "master", save_items: "master", save_type: "master", save_types: "master", save_schedules: "master",
@@ -185,6 +186,7 @@ const ACTION_PERM = {
 };
 function permsOf_(u, isAdmin) {
   if (isAdmin) return Object.keys(PERMS);
+  if (!emailOf_(u["メールアドレス"])) return ["stock"]; // 在庫管理だけの人は、いつも在庫だけ使える。止めるときは状態を「停止」にする
   const names = String(u["追加権限"] || "").split(",").map(x => x.trim());
   return Object.keys(PERMS).filter(k => names.indexOf(PERMS[k]) >= 0);
 }
@@ -198,11 +200,12 @@ function staffIdOf_(u) {
   return /^\d{1,6}$/.test(v) ? v.padStart(6, "0") : "";
 }
 // 職員IDから人を引く（在庫管理で「誰がしたか」を残すとき用）。有効な人だけ。いなければ null
+// stock：資機材管理を使ってよい人か。在庫の操作では、名前が見つかっても stock が false なら断る
 function staffById_(id) {
   if (!validStaffId(id)) return null;
   const f = r => staffIdOf_(r) === String(id) && isOn(r["有効"]);
   const u = readTable("users").rows.find(f);
-  return u ? { name: String(u["氏名"]), job: String(u["職種"] || "") } : null;
+  return u ? { name: String(u["氏名"]), job: String(u["職種"] || ""), stock: permsOf_(u, roleOf_(u["役割"]) === "管理者").indexOf("stock") >= 0 } : null;
 }
 // 名簿の行の見分け方。メールがある人はメール、ない人（在庫管理だけの人）は職員ID
 function emailOf_(v) { return String(v || "").trim().toLowerCase(); }
@@ -472,10 +475,12 @@ function requestAccess(req) {
     if (t.rows.some(r => String(r["メールアドレス"]).trim().toLowerCase() === email)) return ng("このメールアドレスは登録済みか、申請中です。管理者に確認してください。");
     if (signupFull_(t.rows)) return ng("申請が混み合っています。管理者に直接連絡してください。");
     const auto = signupSettings_().appAuto;
+    // 職員IDを入れた人は、資機材管理も使う人とみなす。どちらも承認なしになるのは、在庫管理の登録も「自動」のときだけ
+    const stock = staffId && (!auto || signupSettings_().staffAuto);
     const salt = Utilities.getUuid();
     appendByHeader(t, { "メールアドレス": safe(email), "氏名": safe(req.name, 50), "役割": "一般", "職種": safe(req.job, 30),
       "パスワードハッシュ": hashPassword(req.password, salt), "パスワードソルト": salt, "有効": auto ? "○" : "申請中", "登録日": todayYmd(),
-      "職員ID": staffId ? "'" + staffId : "" });
+      "職員ID": staffId ? "'" + staffId : "", "追加権限": stock ? PERMS.stock : "" });
     writeLog(email, auto ? "利用登録（自動）" : "利用申請", String(req.name).slice(0, 50));
     notifyAdmins(auto ? "【資機材管理】新しい利用登録がありました" : "【資機材管理】利用申請が届きました",
       "氏名: " + String(req.name).slice(0, 50) + "\n職種: " + String(req.job || "").slice(0, 30) + "\nメール: " + email.slice(0, 200) + "\n\n" +
@@ -553,6 +558,7 @@ function saveUsers(req, admin) {
       if (x.staffId !== undefined) data["職員ID"] = staffId ? "'" + staffId : "";
       if (!email) data["追加権限"] = "";
       else if (Array.isArray(x.perms)) data["追加権限"] = Object.keys(PERMS).filter(p => x.perms.indexOf(p) >= 0).map(p => PERMS[p]).join(",");
+      else if (u && !oldMail) data["追加権限"] = PERMS.stock; // 在庫だけの人にメールを足しても、在庫は使えるまま
       if (x.password) {
         const salt = Utilities.getUuid();
         data["パスワードハッシュ"] = hashPassword(x.password, salt);
@@ -566,7 +572,7 @@ function saveUsers(req, admin) {
       // 操作ログには、変わったことだけを書く（職員IDの番号そのものは書かない）
       const notes = [status];
       if (!u || roleOf_(u["役割"]) !== role) notes.push("役割:" + role);
-      if (data["追加権限"] !== undefined && data["追加権限"] !== String(u ? u["追加権限"] : "")) notes.push("追加権限:" + (data["追加権限"] || "なし"));
+      if (email && data["追加権限"] !== undefined && data["追加権限"] !== String(u ? u["追加権限"] : "")) notes.push("追加権限:" + (data["追加権限"] || "なし"));
       if (staffId !== (u ? staffIdOf_(u) : "")) notes.push("職員IDを変更");
       if (u && data["メールアドレス"]) notes.push("アプリのログインを追加");
       if (x.password) notes.push("パスワードを設定");
