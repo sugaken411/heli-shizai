@@ -1246,23 +1246,26 @@ function stockState_() {
 }
 function timeText_(v) { return v instanceof Date ? Utilities.formatDate(v, TZ, "yyyy-MM-dd HH:mm") : String(v || ""); }
 
-// 職員ID → 操作した人の氏名。有効な利用者だけを探す。見つからなければ空
-function staffName_(staffId, user) {
-  const id = String(staffId || "");
-  if (!validStaffId(id)) return "";
+// 職員ID → 操作する人 { name }。使えないときは { error, code }
+// 端末にログインしている人ではなく、職員IDを入れた本人の権限（資機材管理）で見る
+function staffOf_(staffId, user) {
+  const id = String(staffId || ""), none = { error: "この番号は登録されていません。もう一度入れてください。", code: "staff" };
   // 練習用の番号を止めているときは、登録があっても使わせない
-  if (id === TRIAL_STAFF_ID && !stockSettings_().trialId) return "";
+  if (id === TRIAL_STAFF_ID && !stockSettings_().trialId) return none;
   const u = staffById_(id);
-  if (u) return u.name;
-  return id === TRIAL_STAFF_ID ? user.name + "（仮の番号）" : "";
+  if (!u) return id === TRIAL_STAFF_ID ? { name: user.name + "（仮の番号）" } : none;
+  return u.stock === false ? { error: "資機材管理のチェックが付いていないため、使えません。管理者に頼んでください。", code: "stock" } : { name: u.name };
 }
 function stockStaff(req, user) {
-  const name = staffName_(req.staffId, user);
-  return name ? ok({ name: name }) : ng("この番号は登録されていません。もう一度入れてください。", "staff");
+  const p = staffOf_(req.staffId, user);
+  return p.error ? ng(p.error, p.code) : ok({ name: p.name });
 }
-// 電波切れで端末にたまっていた分は、番号が合わなくても捨てずに残す（取り出した事実を失わないため）
+// 書き込む操作をした人。電波切れで端末にたまっていた分は、番号や権限が合わなくても捨てずに残す（取り出した事実を失わないため）
 function operator_(req, user) {
-  return staffName_(req.staffId, user) || (req.offline ? user.name + "（職員IDを確認できず）" : "");
+  const p = staffOf_(req.staffId, user);
+  if (!p.error || !req.offline) return p;
+  const u = staffById_(req.staffId);
+  return { name: u ? u.name + "（資機材管理のチェックなし）" : user.name + "（職員IDを確認できず）" };
 }
 
 function sameSend_(moves, id) { return id ? moves.rows.find(r => String(r["送信ID"]) === String(id)) : null; }
@@ -1303,8 +1306,8 @@ function stockAdd(req, user) {
       const old = sets.rows.map(setOf_).find(x => x.no === setNo_(sent["セット番号"]));
       return ok({ label: labelOf(old), duplicate: true, stock: stockState_() });
     }
-    const by = operator_(req, user);
-    if (!by) return ng("職員IDを確認できませんでした。もう一度入れてください。", "staff");
+    const who = operator_(req, user), by = who.name;
+    if (who.error) return ng(who.error, who.code);
     const today = todayYmd();
     if (exp < today) return ng("期限が切れています。中身を取り替えてください。");
     if (exp < addMonthsYmd_(today, kind.back)) return ng("残り" + kind.back + "か月を切っているので登録できません。期限の長い物に取り替えてください。");
@@ -1324,8 +1327,8 @@ function stockTake(req, user) {
   return withLock(() => {
     const moves = readTable("moves"), sets = readTable("sets"), items = readTable("items");
     if (sameSend_(moves, req.sendId)) return ok({ duplicate: true, stock: stockState_() });
-    const by = operator_(req, user);
-    if (!by) return ng("職員IDを確認できませんでした。もう一度入れてください。", "staff");
+    const who = operator_(req, user), by = who.name;
+    if (who.error) return ng(who.error, who.code);
     const row = sets.rows.find(r => setNo_(r["セット番号"]) === setNo_(req.no) && setNo_(req.no));
     if (!row) return ng("セット " + req.no + " が見つかりません");
     const set = setOf_(row);
@@ -1377,8 +1380,8 @@ function stockOut(req, user) {
   return withLock(() => {
     const moves = readTable("moves"), sets = readTable("sets");
     if (sameSend_(moves, req.sendId)) return ok({ duplicate: true, stock: stockState_() });
-    const by = operator_(req, user);
-    if (!by) return ng("職員IDを確認できませんでした。もう一度入れてください。", "staff");
+    const who = operator_(req, user), by = who.name;
+    if (who.error) return ng(who.error, who.code);
     const row = sets.rows.find(r => setNo_(r["セット番号"]) === setNo_(req.no) && setNo_(req.no));
     if (!row || setOf_(row).place !== PLACE_SHELF) return ng("セット " + req.no + " は棚にありません。画面を読み直してください。");
     const set = setOf_(row);
