@@ -357,6 +357,7 @@ function msg(text, kind) {
 // 内部エラーは表示、通信断は静かに（呼び出し側で端末保存する）
 function showError(e) {
   if (e && e.code === "auth") { logout(true); msg("ログインの有効期限が切れました。もう一度ログインしてください。", "err"); return; }
+  reportIfBug(e); // プログラムの不具合（TypeError など）はサーバへ自動で知らせる
   msg(e && e.message ? e.message : String(e), "err");
 }
 function updateSyncBadge() {
@@ -390,6 +391,7 @@ async function doLogin() {
     msg("");
     afterLogin();
   } catch (e) {
+    reportIfBug(e, "login");
     msg(isNetworkError(e) ? "電波がないためログインできません。電波のある場所でもう一度お試しください。" : e.message, "err");
   }
 }
@@ -424,7 +426,7 @@ function signupDone(title, text) {
   msg("");
   show("signupdone");
 }
-function signupError(e) { msg(isNetworkError(e) ? "電波がないため登録できません。電波のある場所でもう一度お試しください。" : e.message, "err"); window.scrollTo(0, 0); }
+function signupError(e) { reportIfBug(e, "登録"); msg(isNetworkError(e) ? "電波がないため登録できません。電波のある場所でもう一度お試しください。" : e.message, "err"); window.scrollTo(0, 0); }
 
 async function doRequest() {
   const v = id => document.getElementById(id).value;
@@ -539,6 +541,7 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden && lo
 let curView = "home";
 function go(view) {
   curView = view;
+  window.shizaiView = view; errTrail("画面:" + view); // エラーの自動報告で「どの画面で」を伝える
   show(view);
   renderCurrent();
 }
@@ -696,6 +699,7 @@ function draftKey() { return "shizai_draft_" + curType + "_" + document.getEleme
 function openInspect(typeId) {
   if (!master) { msg("マスタを読み込めていません。電波のある場所で一度開いてください。", "err"); return; }
   curType = typeId;
+  window.shizaiView = "点検:" + typeId; errTrail("点検:" + typeId);
   const ty = master.types.find(t => t.id === typeId);
   document.getElementById("inspList").classList.add("hidden");
   document.getElementById("inspForm").classList.remove("hidden");
@@ -1233,6 +1237,7 @@ function adminTab(tab) {
   if (!ok.length) { go("home"); return; }
   if (ok.indexOf(tab) < 0) tab = ok[0];
   adminCur = tab;
+  window.shizaiView = "管理:" + tab; errTrail("管理:" + tab);
   Object.keys(TAB_PERM).forEach(t => document.getElementById("at-" + t).classList.toggle("primary", t === tab));
   if (tab === "types") renderAdminTypes();
   if (tab === "sched") renderAdminSched();
@@ -1280,7 +1285,7 @@ async function renderLinks() {
 }
 
 // ---------- 記録の確認（操作ログ・期限の更新・貸出）。貸出は入力ミスを直せる ----------
-const LOG_TABLES = { logs: "操作ログ（誰がいつ何をしたか）", expiry: "使用期限の更新記録", loans: "貸出・借用の記録（修正できます）" };
+const LOG_TABLES = { logs: "操作ログ（誰がいつ何をしたか）", expiry: "使用期限の更新記録", loans: "貸出・借用の記録（修正できます）", errors: "エラーの記録（不具合の自動報告）" };
 let logTable = "logs", logRows = [], logHead = [];
 function renderLogs() {
   const t = localYmd();
@@ -1299,9 +1304,10 @@ async function loadLogs() {
   box.innerHTML = '<div class="card muted">読み込み中…</div>';
   try {
     const r = await callApi("fetch_table", { table: logTable, from: document.getElementById("lgFrom").value, to: document.getElementById("lgTo").value });
-    logRows = r.rows; logHead = r.head;
+    logRows = r.rows; logHead = r.head; errMail = r.mail || null;
   } catch (e) { showError(e); box.innerHTML = ""; return; }
   if (logTable === "loans") { drawLoanSheet(); return; }
+  if (logTable === "errors") { drawErrors(); return; }
   box.innerHTML = `<div class="card"><h2>${esc(LOG_TABLES[logTable])}（${logRows.length}件・新しい順）</h2>${logRows.length ? `<div class="grid-wrap"><table class="grid"><thead><tr>${logHead.map(h => `<th>${esc(h)}</th>`).join("")}</tr></thead>
     <tbody>${logRows.map(x => `<tr>${logHead.map(h => `<td style="text-align:left">${esc(x[h])}</td>`).join("")}</tr>`).join("")}</tbody></table></div>` : '<p class="muted">この期間の記録はありません</p>'}</div>`;
 }
@@ -1319,6 +1325,50 @@ function drawLoanSheet() {
         returned: String(r.returned || "").trim(), receiver: r.receiver, parts: r.parts, memo: r.memo })) });
       loadLogs(); loadLoans().catch(() => {});
     }, null);
+}
+// ---------- エラーの記録（s1.11）：同じ種類ごとにまとめて、回数の多い順に出す ----------
+let errMail = null;
+function drawErrors() {
+  const groups = {};
+  logRows.forEach(x => {
+    const k = x["種類"] || x["エラー番号"];
+    const g = groups[k] || (groups[k] = { n: 0, last: x["日時"], first: x["日時"], row: x, who: {}, vers: {} });
+    g.n++; g.first = x["日時"]; g.who[x["利用者"]] = 1; g.vers[x["版"]] = 1;
+  });
+  const list = Object.keys(groups).map(k => groups[k]).sort((a, b) => b.n - a.n || String(b.last).localeCompare(String(a.last)));
+  const sumHtml = list.length ? `<div class="grid-wrap"><table class="grid"><thead><tr><th>回数</th><th>最後</th><th>分類</th><th>場所</th><th>操作</th><th>エラー</th><th>直す場所</th><th>人数</th><th>版</th></tr></thead>
+    <tbody>${list.map(g => `<tr><td>${g.n}</td><td style="text-align:left">${esc(g.last)}${g.n > 1 ? `<br><span class="muted">最初 ${esc(g.first)}</span>` : ""}</td><td>${esc(g.row["分類"])}</td><td>${esc(g.row["場所"])}</td>
+      <td style="text-align:left">${esc(g.row["操作"])}</td><td style="text-align:left">${esc(g.row["エラー"])}</td><td style="text-align:left">${esc(g.row["直す場所"])}</td>
+      <td>${Object.keys(g.who).length}</td><td style="text-align:left">${Object.keys(g.vers).map(esc).join("<br>")}</td></tr>`).join("")}</tbody></table></div>` : '<p class="muted">この期間のエラーはありません</p>';
+  const rawHtml = logRows.length ? `<details style="margin-top:10px"><summary>1件ずつ見る（${logRows.length}件・新しい順）</summary><div class="grid-wrap"><table class="grid"><thead><tr>${logHead.map(h => `<th>${esc(h)}</th>`).join("")}</tr></thead>
+    <tbody>${logRows.map(x => `<tr>${logHead.map(h => `<td style="text-align:left">${esc(h === "詳細" ? String(x[h] || "").slice(0, 300) : x[h])}</td>`).join("")}</tr>`).join("")}</tbody></table></div></details>` : "";
+  document.getElementById("lgBody").innerHTML = `<div class="card"><h2>エラーの記録（${list.length}種類・${logRows.length}件）</h2>
+    <div class="hint">アプリの不具合やサーバの失敗を自動で記録しています。同じ種類のエラーを1行にまとめ、回数の多い順に並べました。<br>
+    直すときは、この一覧のCSVか、届いたメールの本文を Claude に渡すと、原因を探しやすくなります。直した版のあとも同じエラーが出ていないかは「版」の列で確かめられます。</div>
+    ${sumHtml}${rawHtml}</div>${errMail ? errMailCard() : ""}`;
+}
+function errMailCard() {
+  const m = errMail, chosen = m.to || [];
+  return `<div class="card"><h2>エラーのメール（管理者だけが変えられます）</h2>
+    <div class="hint">同じ種類のエラーは${m.everyHours}時間に1通にまとめ、1日${m.perDay}通までにしています。点検の異常のお知らせが送れなくならないよう、その日のメールの残りが少ないときは送りません（記録は残ります）。${m.quota !== "" ? `<br>今日のメールの残り：あと${esc(m.quota)}通` : ""}<br>
+    送り先をだれも選ばないときは、管理者全員に送ります。</div>
+    ${m.admins.map((a, i) => `<label class="check"><input type="checkbox" id="emTo${i}" ${chosen.indexOf(a.email) >= 0 ? "checked" : ""}> ${esc(a.name)}（${esc(a.email)}）</label>`).join("")}
+    <label class="check"><input type="checkbox" id="emOff" ${m.off ? "checked" : ""}> メールは送らず、記録だけにする</label>
+    <div class="row" style="margin-top:10px"><button class="primary" onclick="saveErrMail()">保存</button><button onclick="testErrMail()">テストのエラーを送る</button></div></div>`;
+}
+async function saveErrMail() {
+  const to = errMail.admins.filter((a, i) => document.getElementById("emTo" + i).checked).map(a => a.email);
+  try { const r = await callApi("save_error_settings", { to: to, off: document.getElementById("emOff").checked }); errMail = r.mail; msg("エラーのメールの設定を保存しました", "ok"); drawErrors(); }
+  catch (e) { showError(e); }
+}
+async function testErrMail() {
+  try { await callApi("test_error_report", {}); }
+  catch (e) {
+    if (isNetworkError(e)) { showError(new Error("電波がないため送れませんでした")); return; }
+    if (String(e.message).indexOf("エラー番号") < 0) { showError(e); return; } // サーバがまだ古い版のとき
+    msg("テストのエラーを記録しました。メールが届くか確かめてください。", "ok");
+    loadLogs();
+  }
 }
 function exportLogsCsv() {
   if (!logRows.length) { msg("先に「表示」を押してください", "err"); return; }

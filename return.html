@@ -51,6 +51,7 @@ async function init() {
     document.getElementById("parts").innerHTML = r.parts.map(p => `<label class="check"><input type="checkbox" value="${esc(p)}"> ${esc(p)}</label>`).join("");
     document.getElementById("form").classList.remove("hidden");
   } catch (e) {
+    reportIfBug(e, "return_check");
     show(isNetworkError(e) ? "電波がつながりません。電波のある場所でもう一度QRコードを読んでください。" : e.message, "err");
   }
 }
@@ -67,6 +68,7 @@ async function send(ev) {
     document.getElementById("form").classList.add("hidden");
     show(`記録しました（No.${ret.no}・${r.partsText}）。ありがとうございました。`, r.partsText === "全部あり" ? "ok" : "info");
   } catch (e) {
+    reportIfBug(e, "qr_return");
     show(isNetworkError(e) ? "電波がつながらず送れませんでした。電波のある場所で、もう一度「返却を記録する」を押してください。" : e.message, "err");
     btn.disabled = false; btn.textContent = "返却を記録する";
   }
