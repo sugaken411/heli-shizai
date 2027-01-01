@@ -144,7 +144,8 @@ function complete(st, end) {
     if (before) state.done[c.id] = before; else delete state.done[c.id];
     flush();
   });
-  draw(); flush();
+  draw();
+  flush().then(r => { if (r && r.left && !r.sent) sendQueued("時間の記録を端末に保存しました。電波が戻ったら自動で送信し、終わったら「送信が完了しました」とお知らせします。"); });
 }
 function pause() { state.cur.pausedAt = Date.now(); saveState(); hideToast(); draw(); }
 function resume() {
@@ -215,8 +216,11 @@ function tick() { const el = $("elapsed"); if (el && state && state.cur) el.text
 function badge() { const n = outboxList().length; $("sync").textContent = n ? `未送信 ${n}件` : ""; }
 async function flush() {
   badge();
-  await outboxFlush((job, e) => message("送信できなかった記録があります：" + e.message, "err"));
+  const r = await outboxFlush((job, e) => { message("送信できなかった記録があります：" + e.message, "err"); sendFail(new Error("送信できなかった記録があります：" + e.message)); });
   badge();
+  // 記録は端末に残してから送る。サーバが受け取ったときだけ「送信が完了しました」と出す（電波がなければ上の「未送信」の数が残る）
+  if (r.sent) sendDone(`時間の記録 ${r.sent} 件を送りました。` + (r.left ? `まだ ${r.left} 件が送信待ちです。` : ""));
+  return r;
 }
 async function doLogin(ev) {
   ev.preventDefault();

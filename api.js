@@ -159,3 +159,69 @@ window.addEventListener("unhandledrejection", ev => {
   if (!r || isNetworkError(r) || r.code) return; // 電波切れとサーバの答えは、それぞれの画面で扱う
   reportClientError("処理の失敗（受け止めていない）", typeof r === "object" ? r : { name: "Rejection", message: String(r) });
 });
+
+// =====================================================================
+// 送信の知らせ（画面 1.15.0）
+// ・どの送信でも、画面のどこにいても見えるよう、画面の上に固定して出す（スクロールしていても見える）
+// ・「送信中…」→「送信が完了しました」／「まだ送信していません（送信待ち）」／「送信できませんでした」
+// ・完了と言うのは、サーバが受け取ったと答えたときだけ。電波切れで端末に保存したときは「送信待ち」と正直に出し、
+//   あとで自動送信が済んだら、そのとき「送信が完了しました」を出す
+// ・同じ送信の二度押しは sendOnce で止める
+// ・完了は8秒、送信待ちは12秒で消える。失敗は「閉じる」を押すまで残す。どれも「閉じる」で消せる
+// =====================================================================
+const SEND_LOOK = {
+  sending: { icon: "⏳", title: "送信中…", bg: "#334155", live: "polite" },
+  done: { icon: "✅", title: "送信が完了しました", bg: "#15803d", live: "polite", ms: 8000 },
+  queued: { icon: "📱", title: "まだ送信していません（送信待ち）", bg: "#0369a1", live: "polite", ms: 12000 },
+  fail: { icon: "⚠️", title: "送信できませんでした", bg: "#b91c1c", live: "assertive" }
+};
+let sendBox = null, sendTimer = null, sendSeq = 0, sendState = "";
+function sendBoxEl() {
+  if (sendBox) return sendBox;
+  const css = document.createElement("style");
+  css.textContent = "#sendStatus{position:fixed;left:10px;right:10px;top:calc(8px + env(safe-area-inset-top));max-width:560px;margin:0 auto;z-index:50;" +
+    "color:#fff;border-radius:14px;padding:12px 12px 12px 16px;display:flex;align-items:center;gap:10px;box-shadow:0 6px 24px rgba(0,0,0,.45);font-size:17px;line-height:1.45;border:2px solid rgba(255,255,255,.55)}" +
+    "#sendStatus.hidden{display:none}#sendStatus .st-i{font-size:26px;flex:none}#sendStatus .st-b{flex:1;min-width:0;overflow-wrap:anywhere}" +
+    "#sendStatus .st-t{font-size:19px;font-weight:bold}#sendStatus .st-d{font-size:16px}" +
+    "#sendStatus button{flex:none;min-height:44px;min-width:64px;margin:0;padding:6px 10px;font-size:15px;font-weight:bold;border-radius:10px;border:1px solid rgba(255,255,255,.7);background:rgba(0,0,0,.2);color:#fff;width:auto}";
+  document.head.appendChild(css);
+  sendBox = document.createElement("div");
+  sendBox.id = "sendStatus";
+  sendBox.className = "hidden";
+  sendBox.setAttribute("role", "status");
+  sendBox.setAttribute("aria-atomic", "true");
+  document.body.appendChild(sendBox);
+  return sendBox;
+}
+// state: "sending" | "done" | "queued" | "fail" | ""（消す）。detail は何を送ったか・次にすること（やさしい日本語で）
+function sendStatus(state, detail) {
+  const el = sendBoxEl(), look = SEND_LOOK[state];
+  clearTimeout(sendTimer);
+  const seq = ++sendSeq;
+  sendState = look ? state : "";
+  if (!look) { el.className = "hidden"; el.innerHTML = ""; return seq; }
+  el.setAttribute("aria-live", look.live);
+  el.style.background = look.bg;
+  el.innerHTML = `<span class="st-i" aria-hidden="true">${look.icon}</span><span class="st-b"><span class="st-t">${esc(look.title)}</span>${detail ? `<br><span class="st-d">${esc(detail)}</span>` : ""}</span>` +
+    (state === "sending" ? "" : '<button type="button" onclick="sendStatus(\'\')">閉じる</button>');
+  el.className = "";
+  if (look.ms) sendTimer = setTimeout(() => { if (sendSeq === seq) sendStatus(""); }, look.ms);
+  return seq;
+}
+function sendDone(detail) { return sendStatus("done", detail); }
+function sendQueued(detail) { return sendStatus("queued", detail || "端末に保存しました。電波が戻ったら自動で送信し、終わったら「送信が完了しました」とお知らせします。"); }
+// 失敗：サーバの答え（入力の間違いや権限なし）はそのまま、電波切れは「もう一度押して」と出す
+function sendFail(e, netText) {
+  const text = e && isNetworkError(e) ? (netText || "電波がつながりませんでした。電波のある場所で、もう一度押してください。") : (e && e.message ? e.message : String(e || ""));
+  return sendStatus("fail", text);
+}
+// 二度押しを止めて、送っている間は「送信中…」を出す。fn の中で sendDone／sendQueued／sendFail を呼ぶ。
+// fn が何も出さずに終わったとき（入力の間違いで送らなかったなど）は、「送信中…」を消す
+const sendBusy = {};
+async function sendOnce(key, fn, detail) {
+  if (sendBusy[key]) return;
+  sendBusy[key] = true;
+  const seq = sendStatus("sending", detail || "");
+  try { return await fn(); }
+  finally { delete sendBusy[key]; if (sendSeq === seq && sendState === "sending") sendStatus(""); }
+}

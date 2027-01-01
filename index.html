@@ -362,6 +362,12 @@ function showError(e) {
   reportIfBug(e); // プログラムの不具合（TypeError など）はサーバへ自動で知らせる
   msg(e && e.message ? e.message : String(e), "err");
 }
+// 送信の失敗：上に固定した知らせ（どこにいても見える）と、今までどおりの赤い知らせの両方に出す
+function sendError(e, netText) {
+  if (e && e.code === "auth") { sendFail(new Error("ログインの有効期限が切れました。もう一度ログインしてください。")); showError(e); return; }
+  sendFail(e, netText);
+  showError(isNetworkError(e) ? new Error(netText || "電波がつながりませんでした。電波のある場所で、もう一度押してください。") : e);
+}
 function updateSyncBadge() {
   const n = outboxList().length;
   document.getElementById("syncBadge").textContent = n ? `未送信 ${n}件（電波が戻ったら自動送信）` : "";
@@ -423,12 +429,13 @@ function closeSignup() {
   start();
 }
 function signupDone(title, text) {
+  sendDone(title === "登録できました" ? "登録しました。" : "申請を届けました。");
   document.getElementById("sdTitle").textContent = title;
   document.getElementById("sdText").textContent = text;
   msg("");
   show("signupdone");
 }
-function signupError(e) { reportIfBug(e, "登録"); msg(isNetworkError(e) ? "電波がないため登録できません。電波のある場所でもう一度お試しください。" : e.message, "err"); window.scrollTo(0, 0); }
+function signupError(e) { reportIfBug(e, "登録"); sendFail(e, "電波がないため登録できません。電波のある場所でもう一度お試しください。"); msg(isNetworkError(e) ? "電波がないため登録できません。電波のある場所でもう一度お試しください。" : e.message, "err"); window.scrollTo(0, 0); }
 
 async function doRequest() {
   const v = id => document.getElementById(id).value;
@@ -436,7 +443,9 @@ async function doRequest() {
   if (!data.name || !data.email || !data.password) { msg("氏名・メールアドレス・パスワードを入れてください", "err"); return; }
   if (data.password !== v("rqPass2")) { msg("2つのパスワードが違います。もう一度入れてください", "err"); window.scrollTo(0, 0); return; }
   const btn = document.getElementById("rqBtn");
+  if (btn.disabled) return;
   btn.disabled = true;
+  sendStatus("sending", "登録を送っています");
   try {
     const r = await callApi("request_access", data);
     ["rqPass", "rqPass2"].forEach(i => { document.getElementById(i).value = ""; });
@@ -451,7 +460,9 @@ async function doStaff() {
   const data = { staffId: v("stId"), name: v("stName"), job: v("stJob") };
   if (!/^\d{6}$/.test(data.staffId) || !data.name) { msg("職員ID（6桁の数字）と氏名を入れてください", "err"); return; }
   const btn = document.getElementById("stBtn");
+  if (btn.disabled) return;
   btn.disabled = true;
+  sendStatus("sending", "登録を送っています");
   try {
     const r = await callApi("request_staff", data);
     ["stId", "stName"].forEach(i => { document.getElementById(i).value = ""; });
@@ -464,12 +475,14 @@ async function doBootstrap() {
   const name = document.getElementById("bsName").value.trim();
   const email = document.getElementById("bsEmail").value.trim();
   const password = document.getElementById("bsPass").value;
-  try {
-    await callApi("bootstrap_admin", { name: name, email: email, password: password });
-    msg("管理者を登録しました。ログインしてください。", "ok");
-    document.getElementById("lgEmail").value = email;
-    show("login");
-  } catch (e) { msg(e.message, "err"); }
+  await sendOnce("bootstrap", async () => {
+    try {
+      await callApi("bootstrap_admin", { name: name, email: email, password: password });
+      sendDone("管理者を登録しました。ログインしてください。");
+      document.getElementById("lgEmail").value = email;
+      show("login");
+    } catch (e) { sendFail(e); msg(e.message, "err"); }
+  }, "管理者の登録を送っています");
 }
 
 function logout(silent) {
@@ -491,11 +504,13 @@ function toggleMenu() {
 }
 
 async function changePassword() {
-  try {
-    await callApi("change_password", { oldPassword: document.getElementById("pwOld").value, newPassword: document.getElementById("pwNew").value });
-    document.getElementById("pwOld").value = ""; document.getElementById("pwNew").value = "";
-    msg("パスワードを変更しました", "ok");
-  } catch (e) { showError(e); }
+  await sendOnce("password", async () => {
+    try {
+      await callApi("change_password", { oldPassword: document.getElementById("pwOld").value, newPassword: document.getElementById("pwNew").value });
+      document.getElementById("pwOld").value = ""; document.getElementById("pwNew").value = "";
+      sendDone("パスワードを変更しました。");
+    } catch (e) { sendError(e); }
+  }, "パスワードの変更を送っています");
 }
 
 async function afterLogin() {
@@ -529,9 +544,9 @@ async function refreshMaster() {
 }
 
 async function flushOutbox() {
-  const r = await outboxFlush((job, e) => msg("送信できなかった記録があります：" + e.message, "err"));
+  const r = await outboxFlush((job, e) => { msg("送信できなかった記録があります：" + e.message, "err"); sendFail(new Error("送信できなかった記録があります：" + e.message)); });
   updateSyncBadge();
-  if (r.sent) { msg(`端末に保存していた ${r.sent} 件を送信しました`, "ok"); loadToday(); if (curView === "loans") loadLoans(); }
+  if (r.sent) { sendDone(`端末に保存していた ${r.sent} 件を送りました。` + (r.left ? `まだ ${r.left} 件が送信待ちです。` : "")); loadToday(); if (curView === "loans") loadLoans(); }
 }
 window.addEventListener("online", flushOutbox);
 // 画面に戻ってきたとき：未送信を送り、今日の「済」を最新にする（他の人が点検したときや日付が変わったとき用）
@@ -1040,13 +1055,17 @@ async function saveInspect() {
     })
   };
   const btn = document.getElementById("btnSave");
-  btn.disabled = true; btn.textContent = "保存中…";
+  if (btn.disabled) return;
+  btn.disabled = true; btn.textContent = "送信中…";
+  sendStatus("sending", "点検の記録を送っています");
   try {
     const r = await callApi("submit_inspection", { payload: payload });
     localStorage.removeItem(draftKey());
     markDoneLocally(date, curType);
     if (items.some(i => isSetItem(i.id))) refreshMaster();
-    msg(r.duplicate ? "この点検は保存済みでした" : (r.expired ? `保存しました。期限切れの品目が ${r.expired} 件あります（期限タブで確認）` : "保存しました"), r.expired ? "err" : "ok");
+    const what = `「${curTypeObj().name}」の点検を${curTypeObj().mode === "済チェック" ? "済にしました" : "保存しました"}。`;
+    sendDone(r.duplicate ? `「${curTypeObj().name}」の点検は、前に送った分で保存済みでした。` : what + (r.expired ? `期限切れの品目が ${r.expired} 件あります（期限タブで確認）。` : ""));
+    if (r.expired) msg(`期限切れの品目が ${r.expired} 件あります（期限タブで確認）`, "err"); else msg("");
     closeInspect(); loadToday();
   } catch (e) {
     if (isNetworkError(e)) {
@@ -1055,9 +1074,10 @@ async function saveInspect() {
       localStorage.removeItem(draftKey());
       markDoneLocally(date, curType);
       updateSyncBadge();
-      msg("端末に保存しました。電波が戻ったら自動で送信します。", "info");
+      sendQueued();
+      msg("");
       closeInspect();
-    } else showError(e);
+    } else sendError(e);
   } finally { btn.disabled = false; btn.textContent = curTypeObj().mode === "済チェック" ? "✅ 紙の点検表に記入しました（済にする）" : "点検を保存"; }
 }
 
@@ -1144,14 +1164,16 @@ async function changeExpiry(id, op, date) {
     const box = document.getElementById("expedit-" + id);
     if (box) { box.innerHTML = ""; drawExpiryEditor(id); }
   };
-  try {
-    const res = await callApi("update_expiry", payload);
-    apply(res && Array.isArray(res.expiries) ? res.expiries : null);
-    msg(op === "add" ? "期限 " + date + " を追加しました" : "期限 " + date + " を消しました", "ok");
-  } catch (e) {
-    if (isNetworkError(e)) { outboxPut("update_expiry", payload); updateSyncBadge(); apply(null); msg("端末に保存しました。電波が戻ったら自動で送信します。", "info"); }
-    else showError(e);
-  }
+  await sendOnce("expiry-" + id + "-" + op + "-" + date, async () => {
+    try {
+      const res = await callApi("update_expiry", payload);
+      apply(res && Array.isArray(res.expiries) ? res.expiries : null);
+      sendDone(`「${i.name}」の期限 ${date} を${op === "add" ? "追加" : "消"}しました。`);
+    } catch (e) {
+      if (isNetworkError(e)) { outboxPut("update_expiry", payload); updateSyncBadge(); apply(null); sendQueued(); }
+      else sendError(e);
+    }
+  }, "期限の変更を送っています");
 }
 
 // =====================================================================
@@ -1185,21 +1207,22 @@ async function saveLoan() {
   if (!loan.partner) { msg("相手先を入れてください", "err"); return; }
   const btn = document.getElementById("btnLoan");
   if (btn.disabled) return;
-  btn.disabled = true; btn.textContent = "記録中…";
+  btn.disabled = true; btn.textContent = "送信中…";
+  sendStatus("sending", "貸出の記録を送っています");
   const clear = () => ["lnNo", "lnPartner", "lnMemo", "lnItemOther"].forEach(k => document.getElementById(k).value = "");
   try {
     await callApi("save_loan", { loan: loan });
     clear();
-    msg("記録しました", "ok"); loadLoans();
+    sendDone(`${loan.item}（${loan.partner}）の${loan.kind}を記録しました。`); loadLoans();
   } catch (e) {
     if (isNetworkError(e)) {
       outboxPut("save_loan", { loan: loan }); updateSyncBadge(); clear();
       // 送信前でも一覧に出す（返却の記録は、送信が済んでからできます）
       loans = [{ "区分": loan.kind, "物品": loan.item, "番号": loan.no, "相手先": loan.partner, "貸出日": loan.date, "貸出者": (currentUserInfo().name || "") + "（送信待ち）", "備考": loan.memo, _local: true }].concat(loans);
       renderLoans();
-      msg("端末に保存しました。電波が戻ったら自動で送信します。", "info");
+      sendQueued();
     }
-    else showError(e);
+    else sendError(e);
   } finally { btn.disabled = false; btn.textContent = "記録する"; }
 }
 async function returnLoan(id, btn) {
@@ -1210,13 +1233,15 @@ async function returnLoan(id, btn) {
     const missing = boxes.filter(b => !b.checked).map(b => b.value);
     partsText = missing.length ? "不足: " + missing.join("・") : "全部あり";
   }
-  try {
-    await callApi("return_loan", { loanId: id, date: document.getElementById("rd-" + id).value, parts: partsText });
-    msg("返却を記録しました", "ok"); loadLoans();
-  } catch (e) {
-    if (btn) btn.disabled = false;
-    showError(isNetworkError(e) ? new Error("電波がないため返却を記録できませんでした。電波のある場所でもう一度押してください。") : e);
-  }
+  await sendOnce("return-" + id, async () => {
+    try {
+      await callApi("return_loan", { loanId: id, date: document.getElementById("rd-" + id).value, parts: partsText });
+      sendDone("返却を記録しました。" + (partsText ? "（" + partsText + "）" : "")); loadLoans();
+    } catch (e) {
+      if (btn) btn.disabled = false;
+      sendError(e, "電波がないため返却を記録できませんでした。電波のある場所でもう一度押してください。");
+    }
+  }, "返却の記録を送っています");
 }
 
 // =====================================================================
@@ -1462,17 +1487,21 @@ function errMailCard() {
 }
 async function saveErrMail() {
   const to = errMail.admins.filter((a, i) => document.getElementById("emTo" + i).checked).map(a => a.email);
-  try { const r = await callApi("save_error_settings", { to: to, off: document.getElementById("emOff").checked }); errMail = r.mail; msg("エラーのメールの設定を保存しました", "ok"); drawErrors(); }
-  catch (e) { showError(e); }
+  await sendOnce("errmail", async () => {
+    try { const r = await callApi("save_error_settings", { to: to, off: document.getElementById("emOff").checked }); errMail = r.mail; sendDone("エラーのメールの設定を保存しました。"); drawErrors(); }
+    catch (e) { sendError(e); }
+  }, "エラーのメールの設定を送っています");
 }
 async function testErrMail() {
-  try { await callApi("test_error_report", {}); }
-  catch (e) {
-    if (isNetworkError(e)) { showError(new Error("電波がないため送れませんでした")); return; }
-    if (String(e.message).indexOf("エラー番号") < 0) { showError(e); return; } // サーバがまだ古い版のとき
-    msg("テストのエラーを記録しました。メールが届くか確かめてください。", "ok");
-    loadLogs();
-  }
+  await sendOnce("errtest", async () => {
+    try { await callApi("test_error_report", {}); }
+    catch (e) {
+      if (isNetworkError(e)) { sendError(e, "電波がないため送れませんでした。電波のある場所でもう一度押してください。"); return; }
+      if (String(e.message).indexOf("エラー番号") < 0) { sendError(e); return; } // サーバがまだ古い版のとき
+      sendDone("テストのエラーを記録しました。メールが届くか確かめてください。");
+      loadLogs();
+    }
+  }, "テストのエラーを送っています");
 }
 function exportLogsCsv() {
   if (!logRows.length) { msg("先に「表示」を押してください", "err"); return; }
@@ -1545,9 +1574,13 @@ async function sheetSave() {
   const changed = sheetState.rows.filter(r => r._dirty);
   if (!changed.length) return;
   const btn = document.querySelector(`#${sheetState.boxId} button.primary`);
-  btn.disabled = true; btn.textContent = "保存中…";
-  try { await sheetState.onSave(changed); msg(`${changed.length}行を保存しました`, "ok"); }
-  catch (e) { showError(isNetworkError(e) ? new Error("電波がないため保存できませんでした。電波のある場所でもう一度押してください。") : e); btn.disabled = false; btn.textContent = `まとめて保存（${changed.length}行）`; }
+  if (btn.disabled) return;
+  btn.disabled = true; btn.textContent = "送信中…";
+  const title = sheetState.title.replace(/（.*$/, "");
+  await sendOnce("sheet", async () => {
+    try { await sheetState.onSave(changed); sendDone(`「${title}」の${changed.length}行を保存しました。`); }
+    catch (e) { sendError(e, "電波がないため保存できませんでした。電波のある場所でもう一度押してください。"); btn.disabled = false; btn.textContent = `まとめて保存（${changed.length}行）`; }
+  }, changed.length + "行の変更を送っています");
 }
 
 // ---------- 点検の種類 ----------
@@ -1605,15 +1638,22 @@ function drawKindForm() {
 async function saveKind() {
   keepKind();
   const btn = document.getElementById("kd-save");
+  if (btn.disabled) return;
   btn.disabled = true;
-  try {
-    await callApi("save_set_kinds", { list: [kindDraft] });
-    kindDraft = null; await refreshMaster(); renderAdminSets(); msg("保存しました", "ok");
-  } catch (e) { btn.disabled = false; showError(e); }
+  await sendOnce("setkind", async () => {
+    try {
+      const name = kindDraft.name || "セット";
+      await callApi("save_set_kinds", { list: [kindDraft] });
+      kindDraft = null; sendDone(`セットの種類「${name}」を保存しました。`); await refreshMaster(); renderAdminSets();
+    } catch (e) { btn.disabled = false; sendError(e); }
+  }, "セットの種類を送っています");
 }
 async function saveTrialId(el) {
-  try { await callApi("save_stock_settings", { trialId: el.checked }); master.stock.settings.trialId = el.checked; msg("保存しました", "ok"); }
-  catch (e) { el.checked = !el.checked; showError(e); }
+  el.disabled = true;
+  sendStatus("sending", "設定を送っています");
+  try { await callApi("save_stock_settings", { trialId: el.checked }); master.stock.settings.trialId = el.checked; sendDone(el.checked ? "練習用の 999999 を使えるようにしました。" : "練習用の 999999 を止めました。"); }
+  catch (e) { el.checked = !el.checked; sendError(e); }
+  finally { el.disabled = false; }
 }
 
 // ---------- 定期予定（第1火曜など） ----------
@@ -1660,8 +1700,10 @@ function schedSet(k, rule) {
   schedDraft[k].rule = rule; drawSched();
 }
 async function saveSched() {
-  try { await callApi("save_schedules", { list: schedDraft }); msg("定期予定を保存しました", "ok"); await refreshMaster(); renderAdminSched(); }
-  catch (e) { showError(e); }
+  await sendOnce("sched", async () => {
+    try { await callApi("save_schedules", { list: schedDraft }); sendDone("定期予定を保存しました。"); await refreshMaster(); renderAdminSched(); }
+    catch (e) { sendError(e); }
+  }, "定期予定を送っています");
 }
 
 // ---------- 品目（点検の種類ごとに表で編集） ----------
@@ -1735,8 +1777,10 @@ function drawSignup() {
 }
 async function saveSignup() {
   const on = id => document.getElementById(id).value === "1";
-  try { signup = (await callApi("save_signup_settings", { settings: { appAuto: on("sgApp"), staffAuto: on("sgStaff"), staffOpen: on("sgOpen") } })).signup; msg("保存しました", "ok"); drawUsers(); }
-  catch (e) { showError(e); }
+  await sendOnce("signupset", async () => {
+    try { signup = (await callApi("save_signup_settings", { settings: { appAuto: on("sgApp"), staffAuto: on("sgStaff"), staffOpen: on("sgOpen") } })).signup; sendDone("登録の受け付け方を保存しました。"); drawUsers(); }
+    catch (e) { sendError(e); }
+  }, "登録の受け付け方を送っています");
 }
 function drawUserList() {
   const noApp = r => !String(r.email || "").trim();
@@ -1772,11 +1816,13 @@ function drawUserList() {
 }
 async function decide(k, status) {
   const u = users[k];
-  try {
-    await callApi("save_users", { list: [{ key: u.key, email: u.email, name: u.name, job: u.job, role: "一般", status: status }] });
-    msg(status === "有効" ? `${u.name} さんを承認しました` : `${u.name} さんの申請を却下しました`, "ok");
-    loadUsers();
-  } catch (e) { showError(e); }
+  await sendOnce("decide-" + u.key, async () => {
+    try {
+      await callApi("save_users", { list: [{ key: u.key, email: u.email, name: u.name, job: u.job, role: "一般", status: status }] });
+      sendDone(status === "有効" ? `${u.name} さんを承認しました。` : `${u.name} さんの申請を却下しました。`);
+      loadUsers();
+    } catch (e) { sendError(e); }
+  }, status === "有効" ? "承認を送っています" : "却下を送っています");
 }
 
 async function renderQr() {
@@ -1795,8 +1841,10 @@ async function renderQr() {
 
 async function rotateQr() {
   if (!confirm("返却キーを変えると、今貼ってあるQRコードは使えなくなります。変えますか？")) return;
-  try { await callApi("rotate_return_key", {}); msg("返却キーを変えました。新しいURLでQRコードを作り直してください。", "ok"); renderQr(); }
-  catch (e) { showError(e); }
+  await sendOnce("rotate", async () => {
+    try { await callApi("rotate_return_key", {}); sendDone("返却キーを変えました。新しいURLでQRコードを作り直してください。"); renderQr(); }
+    catch (e) { sendError(e); }
+  }, "返却キーの変更を送っています");
 }
 
 // 研究用の集計（件数）と、点検・補充の時間
@@ -1855,7 +1903,9 @@ function drawTimingSettings() {
 async function saveTimingSettings() {
   const s = {};
   ["paperFrom", "paperTo", "appFrom", "appTo", "longMin"].forEach(k => { s[k] = document.getElementById("ts-" + k).value.trim(); });
-  try { await callApi("save_timing_settings", { settings: s }); msg("期間を保存しました", "ok"); await loadTimings(); refreshMasterQuiet(); } catch (e) { showError(e); }
+  await sendOnce("timing", async () => {
+    try { await callApi("save_timing_settings", { settings: s }); sendDone("測る期間を保存しました。"); await loadTimings(); refreshMasterQuiet(); } catch (e) { sendError(e); }
+  }, "測る期間を送っています");
 }
 async function refreshMasterQuiet() {
   if (!master) return;
