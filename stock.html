@@ -223,7 +223,7 @@ async function staffInput(el) {
     // 電波がなくても取り出しは続けられる。だれかは、送るときにサーバで確かめる
     if (isNetworkError(e) && f.op === "take") to("name", { staffId: v, name: "職員ID " + v + "（電波が戻ったら確認）", offline: true });
     else if (isNetworkError(e)) { message("電波がないため進めません。電波のある場所でもう一度お試しください。", "err"); draw(); }
-    else { fail(e); if (flow) draw(); }
+    else { fail(e, true); if (flow) draw(); }
   } finally { busy = false; }
 }
 function afterStaff() {
@@ -264,7 +264,9 @@ function expInput(v) {
 }
 
 // ---------- 送信 ----------
-function fail(e) {
+// quiet：送信ではない確認（職員IDを引くなど）のときは、上の「送信できませんでした」を出さない
+function fail(e, quiet) {
+  if (!quiet) sendFail(e);
   if (e.code === "auth") { localStorage.removeItem("shizai_token"); flow = null; needLogin(); }
   message(e.message, "err");
   if (e.code === "staff") $("msg").firstChild.insertAdjacentHTML("beforeend", '<br><a href="index.html#staff">初めての人は、職員IDと氏名を登録する</a>');
@@ -273,7 +275,8 @@ async function locked(fn) {
   if (busy) return;
   busy = true;
   document.querySelectorAll("#app button").forEach(b => { b.disabled = true; });
-  try { await fn(); } finally { busy = false; document.querySelectorAll("#app button").forEach(b => { b.disabled = false; }); }
+  // 送っている間は上に「送信中…」。何も出さずに終わったら消す（sendOnce が面倒を見る）
+  try { await sendOnce("stock", fn); } finally { busy = false; document.querySelectorAll("#app button").forEach(b => { b.disabled = false; }); }
 }
 function sendAdd(reason) {
   return locked(async () => {
@@ -281,8 +284,9 @@ function sendAdd(reason) {
     try {
       const r = await callApi("stock_add", { staffId: f.staffId, kindId: f.kindId, exp: f.exp, reason: reason, sendId: f.sendId });
       setStock(r.stock); to("tag", { tag: r.label });
+      sendDone(`補充を登録しました。番号は ${r.label.no} です。`);
     } catch (e) { reportIfBug(e);
-      if (isNetworkError(e)) message("電波がないため、番号を決められませんでした。もう一度押してください（二重には登録されません）。", "err"); else fail(e);
+      if (isNetworkError(e)) { const t = "電波がないため、番号を決められませんでした。もう一度押してください（二重には登録されません）。"; sendFail(e, t); message(t, "err"); } else fail(e);
     }
   });
 }
@@ -300,7 +304,7 @@ function sendTake(usedNo) {
       if (outboxList().length) await flush();
       if (outboxList().length) throw Object.assign(new Error("未送信あり"), { isNetwork: true });
       const r = await callApi("stock_take", data, 20000);
-      setStock(r.stock); flow = null; draw(); message(done, "ok");
+      setStock(r.stock); flow = null; draw(); message(done, "ok"); sendDone(done);
     } catch (e) { reportIfBug(e);
       if (!isNetworkError(e)) { fail(e); return; }
       outboxPut("stock_take", Object.assign(data, { offline: true, at: nowText() }));
@@ -310,7 +314,8 @@ function sendTake(usedNo) {
       Object.assign(set, { place: "搭載", itemId: f.itemId });
       stock.waiting = stock.waiting.filter(w => w.id !== f.waitingId);
       setStock(stock); flow = null; draw(); badge();
-      message(done + "電波が戻ったら自動で送ります。", "ok");
+      message(`${f.takeNo} を ${placeOf(f.itemId)} に入れた記録を、端末に保存しました（送信待ち）。電波が戻ったら自動で送ります。`, "");
+      sendQueued();
     }
   });
 }
@@ -319,9 +324,10 @@ function sendOut(kind) {
     const f = flow;
     try {
       const r = await callApi("stock_out", { staffId: f.staffId, no: f.no, kind: kind, sendId: f.sendId });
-      setStock(r.stock); flow = null; draw(); message(`${f.no}：${kind === "取消" ? "登録を取り消しました" : kind === "廃棄" ? "廃棄を記録しました" : "センターへ戻した記録をしました"}`, "ok");
+      const done = `${f.no}：${kind === "取消" ? "登録を取り消しました" : kind === "廃棄" ? "廃棄を記録しました" : "センターへ戻した記録をしました"}`;
+      setStock(r.stock); flow = null; draw(); message(done, "ok"); sendDone(done);
     } catch (e) { reportIfBug(e);
-      if (isNetworkError(e)) message("電波がないため記録できませんでした。もう一度押してください（二重には登録されません）。", "err"); else fail(e);
+      if (isNetworkError(e)) { const t = "電波がないため記録できませんでした。もう一度押してください（二重には登録されません）。"; sendFail(e, t); message(t, "err"); } else fail(e);
     }
   });
 }
@@ -331,6 +337,7 @@ function rush() {
   outboxPut("stock_rush", { sendId: w.id, at: w.at });
   stock.waiting.push(w); setStock(stock); draw();
   message("時刻を残しました。戻ったら「入力する」を押してください。", "ok");
+  sendQueued("時刻を端末に残しました。電波があれば、すぐに送ります。");
   flush();
 }
 function closeWait(id) {
@@ -343,8 +350,9 @@ function closeWait(id) {
 function badge() { const n = outboxList().length; $("sync").textContent = n ? `未送信 ${n}件` : ""; }
 async function flush() {
   badge();
-  await outboxFlush((job, e) => message("送信できなかった記録があります：" + e.message, "err"));
+  const r = await outboxFlush((job, e) => { message("送信できなかった記録があります：" + e.message, "err"); sendFail(new Error("送信できなかった記録があります：" + e.message)); });
   badge();
+  if (r.sent) sendDone(`端末に保存していた ${r.sent} 件を送りました。` + (r.left ? `まだ ${r.left} 件が送信待ちです。` : ""));
 }
 // 未送信が残っている間は、サーバの古い状態で画面を戻さない
 async function refresh() {
