@@ -18,6 +18,7 @@ function isNetworkError(err) {
 // サーバへ1回送る。timeoutMs を過ぎたら打ち切る（既定45秒）
 async function callApi(action, data, timeoutMs) {
   if (!GAS_API_URL) throw new Error("サーバのURLが設定されていません（config.js）");
+  errTrail(action);
   const body = Object.assign({ action: action }, data || {});
   const token = localStorage.getItem("shizai_token");
   if (token && !body.token) body.token = token;
@@ -39,6 +40,8 @@ async function callApi(action, data, timeoutMs) {
     json = JSON.parse(text);
   } catch (e) {
     // Google側のエラー画面(HTML)が返ったとき。一時的な不調として通信断と同じ扱いにする
+    // サーバが途中で止まった（時間切れ・Googleの上限など）ことが多いので、届けば報告する
+    reportClientError("サーバの応答が読めない", { name: "BadResponse", message: "HTTP " + (res && res.status) + " " + String(text || "").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim().slice(0, 200) }, { op: action });
     const err = new Error("サーバから正しい応答がありませんでした");
     err.isNetwork = true;
     throw err;
@@ -78,6 +81,9 @@ async function outboxRun(onError) {
     } catch (e) {
       if (isNetworkError(e)) break;
       if (e.code === "auth") break; // ログインし直した後に送る
+      // 端末に保存していた記録を送れず、送信待ちから外す。記録が失われるので必ず報告する
+      const mins = Math.round((Date.now() - (job.at || Date.now())) / 60000);
+      reportClientError("送信待ちの記録を送れず外した", { name: "OutboxDropped", message: e.message || String(e) }, { op: job.action, detail: "端末に保存してから約" + mins + "分後に送信。サーバの答え：" + (e.message || "") + (e.code ? "（" + e.code + "）" : "") });
       if (onError) onError(job, e);
     }
     localStorage.setItem(OUTBOX_KEY, JSON.stringify(outboxList().slice(1)));
@@ -97,3 +103,59 @@ function localYmd(d) {
 function newSubmitId() {
   return Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8);
 }
+
+// =====================================================================
+// エラーの自動報告（画面 1.12.0）
+// ・画面で起きた不具合（プログラムの例外）と、送信待ちの記録の取りこぼしをサーバへ知らせる。サーバが記録して管理者にメールする
+// ・送るのは、エラー文・スタック・画面の名前・直前の操作（操作名だけ）・端末の種類・版。入力した値やURLのキー（返却キーなど）は送らない
+// ・電波切れは報告しない。同じエラーは1回、1つの画面で5件まで。報告の失敗は無視する（利用者の操作を止めない）
+// =====================================================================
+const ERR_TRAIL = [];
+function errTrail(step) {
+  if (!step || step === "report_client_error") return;
+  ERR_TRAIL.push(String(step).slice(0, 30));
+  if (ERR_TRAIL.length > 8) ERR_TRAIL.shift();
+}
+// プログラムの不具合か（TypeError など）。アプリがわざと出す案内（new Error("…")）とサーバの答え（code あり）と電波切れは除く
+function isBug(e) {
+  return !!e && typeof e === "object" && !e.code && !isNetworkError(e) && !!e.name && e.name !== "Error";
+}
+function reportIfBug(e, op) { if (isBug(e)) reportClientError("画面の処理の失敗", e, { op: op || "" }); }
+let errReported = 0;
+const errSeen = {};
+function reportClientError(kind, err, extra) {
+  try {
+    if (typeof GAS_API_URL === "undefined" || !GAS_API_URL || errReported >= 5) return;
+    const e = err || {};
+    if (e.isNetwork || (e.name === "AbortError")) return;
+    const message = String(e.message || e.reason || (typeof e === "string" ? e : "") || "").slice(0, 400);
+    // ほかのサイトのスクリプトや、ブラウザの一時的な警告は報告しない
+    if (!message || /^Script error\.?$/i.test(message) || /ResizeObserver loop/i.test(message)) return;
+    const sig = kind + "|" + message;
+    if (errSeen[sig]) return;
+    errSeen[sig] = 1;
+    errReported++;
+    const body = {
+      action: "report_client_error", kind: kind, message: (e.name && e.name !== "Error" ? e.name + ": " : "") + message,
+      stack: String(e.stack || "").slice(0, 3000), page: location.pathname.split("/").pop() || "index.html",
+      view: window.shizaiView || "", op: (extra && extra.op) || "", detail: (extra && extra.detail) || "",
+      trail: ERR_TRAIL.join(" → "), appVersion: typeof APP_VERSION === "undefined" ? "" : APP_VERSION,
+      ua: navigator.userAgent + (navigator.standalone || (window.matchMedia && window.matchMedia("(display-mode: standalone)").matches) ? " standalone" : "")
+    };
+    const token = localStorage.getItem("shizai_token");
+    if (token) body.token = token;
+    const ctrl = new AbortController();
+    setTimeout(() => ctrl.abort(), 15000);
+    fetch(GAS_API_URL, { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify(body), signal: ctrl.signal, keepalive: true }).catch(() => {});
+  } catch (x) { /* 報告の失敗は無視する */ }
+}
+window.addEventListener("error", ev => {
+  // 画像などの読み込み失敗（ev.error なし・message なし）は除く
+  if (!ev || (!ev.error && !ev.message)) return;
+  reportClientError("画面の例外", ev.error || { name: "ErrorEvent", message: ev.message, stack: (ev.filename || "") + ":" + (ev.lineno || 0) + ":" + (ev.colno || 0) });
+});
+window.addEventListener("unhandledrejection", ev => {
+  const r = ev && ev.reason;
+  if (!r || isNetworkError(r) || r.code) return; // 電波切れとサーバの答えは、それぞれの画面で扱う
+  reportClientError("処理の失敗（受け止めていない）", typeof r === "object" ? r : { name: "Rejection", message: String(r) });
+});

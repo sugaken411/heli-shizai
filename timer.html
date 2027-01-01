@@ -225,7 +225,7 @@ async function doLogin(ev) {
     localStorage.setItem("shizai_token", r.token);
     localStorage.setItem("shizai_user", JSON.stringify({ name: r.name, isAdmin: r.isAdmin }));
     $("pass").value = ""; message(""); start();
-  } catch (e) { message(isNetworkError(e) ? "電波がないためログインできません。電波のある場所でもう一度お試しください。" : e.message, "err"); }
+  } catch (e) { reportIfBug(e, "login"); message(isNetworkError(e) ? "電波がないためログインできません。電波のある場所でもう一度お試しください。" : e.message, "err"); }
 }
 function needLogin() { info = null; $("app").innerHTML = ""; $("dlg").innerHTML = ""; $("login").classList.remove("hidden"); }
 function open_() {
@@ -248,6 +248,7 @@ async function start() {
     if (first) open_(); else if (!dialog) draw();
   } catch (e) {
     if (e.code === "auth") { localStorage.removeItem("shizai_token"); needLogin(); message(e.message, "err"); return; }
+    reportIfBug(e, "fetch_timer");
     if (!isNetworkError(e)) message(e.message, "err");
     else if (!info) { $("app").innerHTML = ""; message("電波がないため読み込めません。電波のある場所で一度開いてください。", "err"); }
   }
