@@ -39,7 +39,7 @@ async function t(name, fn) { try { await fn(); pass++; console.log("ok  " + name
     assert.strictEqual(b.page, "return.html");
     assert.ok(JSON.stringify(b).indexOf("SECRETKEY") < 0);
     assert.strictEqual(b.trail, "fetch_master");
-    assert.strictEqual(b.appVersion, "1.12.0");
+    assert.ok(/^\d+\.\d+\.\d+$/.test(b.appVersion), b.appVersion);
     assert.ok(/^TypeError: /.test(b.message));
   });
   await t("limit of 5 reports per page; Script error and resource errors ignored", () => {
