@@ -359,6 +359,7 @@ function msg(text, kind) {
 // 内部エラーは表示、通信断は静かに（呼び出し側で端末保存する）
 function showError(e) {
   if (e && e.code === "auth") { logout(true); msg("ログインの有効期限が切れました。もう一度ログインしてください。", "err"); return; }
+  reportIfBug(e); // プログラムの不具合（TypeError など）はサーバへ自動で知らせる
   msg(e && e.message ? e.message : String(e), "err");
 }
 function updateSyncBadge() {
@@ -392,6 +393,7 @@ async function doLogin() {
     msg("");
     afterLogin();
   } catch (e) {
+    reportIfBug(e, "login");
     msg(isNetworkError(e) ? "電波がないためログインできません。電波のある場所でもう一度お試しください。" : e.message, "err");
   }
 }
@@ -426,7 +428,7 @@ function signupDone(title, text) {
   msg("");
   show("signupdone");
 }
-function signupError(e) { msg(isNetworkError(e) ? "電波がないため登録できません。電波のある場所でもう一度お試しください。" : e.message, "err"); window.scrollTo(0, 0); }
+function signupError(e) { reportIfBug(e, "登録"); msg(isNetworkError(e) ? "電波がないため登録できません。電波のある場所でもう一度お試しください。" : e.message, "err"); window.scrollTo(0, 0); }
 
 async function doRequest() {
   const v = id => document.getElementById(id).value;
@@ -541,6 +543,7 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden && lo
 let curView = "home";
 function go(view) {
   curView = view;
+  window.shizaiView = view; errTrail("画面:" + view); // エラーの自動報告で「どの画面で」を伝える
   show(view);
   renderCurrent();
 }
@@ -787,6 +790,7 @@ function draftKey() { return "shizai_draft_" + curType + "_" + document.getEleme
 function openInspect(typeId) {
   if (!master) { msg("マスタを読み込めていません。電波のある場所で一度開いてください。", "err"); return; }
   curType = typeId;
+  window.shizaiView = "点検:" + typeId; errTrail("点検:" + typeId);
   const ty = master.types.find(t => t.id === typeId);
   document.getElementById("inspList").classList.add("hidden");
   document.getElementById("inspForm").classList.remove("hidden");
@@ -1336,6 +1340,7 @@ function adminTab(tab) {
   if (!ok.length) { go("home"); return; }
   if (ok.indexOf(tab) < 0) tab = ok[0];
   adminCur = tab;
+  window.shizaiView = "管理:" + tab; errTrail("管理:" + tab);
   Object.keys(TAB_PERM).forEach(t => document.getElementById("at-" + t).classList.toggle("primary", t === tab));
   if (tab === "types") renderAdminTypes();
   if (tab === "sched") renderAdminSched();
@@ -1384,7 +1389,7 @@ async function renderLinks() {
 }
 
 // ---------- 記録の確認（操作ログ・期限の更新・貸出）。貸出は入力ミスを直せる ----------
-const LOG_TABLES = { logs: "操作ログ（誰がいつ何をしたか）", expiry: "使用期限の更新記録", loans: "貸出・借用の記録（修正できます）", moves: "在庫セットの動き（補充・取り出しなど）" };
+const LOG_TABLES = { logs: "操作ログ（誰がいつ何をしたか）", expiry: "使用期限の更新記録", loans: "貸出・借用の記録（修正できます）", moves: "在庫セットの動き（補充・取り出しなど）", errors: "エラーの記録（不具合の自動報告）" };
 let logTable = "logs", logRows = [], logHead = [];
 function renderLogs() {
   const t = localYmd();
@@ -1403,9 +1408,10 @@ async function loadLogs() {
   box.innerHTML = '<div class="card muted">読み込み中…</div>';
   try {
     const r = await callApi("fetch_table", { table: logTable, from: document.getElementById("lgFrom").value, to: document.getElementById("lgTo").value });
-    logRows = r.rows; logHead = r.head;
+    logRows = r.rows; logHead = r.head; errMail = r.mail || null;
   } catch (e) { showError(e); box.innerHTML = ""; return; }
   if (logTable === "loans") { drawLoanSheet(); return; }
+  if (logTable === "errors") { drawErrors(); return; }
   box.innerHTML = `<div class="card"><h2>${esc(LOG_TABLES[logTable])}（${logRows.length}件・新しい順）</h2>${logRows.length ? `<div class="grid-wrap"><table class="grid"><thead><tr>${logHead.map(h => `<th>${esc(h)}</th>`).join("")}</tr></thead>
     <tbody>${logRows.map(x => `<tr>${logHead.map(h => `<td style="text-align:left">${esc(x[h])}</td>`).join("")}</tr>`).join("")}</tbody></table></div>` : '<p class="muted">この期間の記録はありません</p>'}</div>`;
 }
@@ -1423,6 +1429,50 @@ function drawLoanSheet() {
         returned: String(r.returned || "").trim(), receiver: r.receiver, parts: r.parts, memo: r.memo })) });
       loadLogs(); loadLoans().catch(() => {});
     }, null);
+}
+// ---------- エラーの記録（s1.11）：同じ種類ごとにまとめて、回数の多い順に出す ----------
+let errMail = null;
+function drawErrors() {
+  const groups = {};
+  logRows.forEach(x => {
+    const k = x["種類"] || x["エラー番号"];
+    const g = groups[k] || (groups[k] = { n: 0, last: x["日時"], first: x["日時"], row: x, who: {}, vers: {} });
+    g.n++; g.first = x["日時"]; g.who[x["利用者"]] = 1; g.vers[x["版"]] = 1;
+  });
+  const list = Object.keys(groups).map(k => groups[k]).sort((a, b) => b.n - a.n || String(b.last).localeCompare(String(a.last)));
+  const sumHtml = list.length ? `<div class="grid-wrap"><table class="grid"><thead><tr><th>回数</th><th>最後</th><th>分類</th><th>場所</th><th>操作</th><th>エラー</th><th>直す場所</th><th>人数</th><th>版</th></tr></thead>
+    <tbody>${list.map(g => `<tr><td>${g.n}</td><td style="text-align:left">${esc(g.last)}${g.n > 1 ? `<br><span class="muted">最初 ${esc(g.first)}</span>` : ""}</td><td>${esc(g.row["分類"])}</td><td>${esc(g.row["場所"])}</td>
+      <td style="text-align:left">${esc(g.row["操作"])}</td><td style="text-align:left">${esc(g.row["エラー"])}</td><td style="text-align:left">${esc(g.row["直す場所"])}</td>
+      <td>${Object.keys(g.who).length}</td><td style="text-align:left">${Object.keys(g.vers).map(esc).join("<br>")}</td></tr>`).join("")}</tbody></table></div>` : '<p class="muted">この期間のエラーはありません</p>';
+  const rawHtml = logRows.length ? `<details style="margin-top:10px"><summary>1件ずつ見る（${logRows.length}件・新しい順）</summary><div class="grid-wrap"><table class="grid"><thead><tr>${logHead.map(h => `<th>${esc(h)}</th>`).join("")}</tr></thead>
+    <tbody>${logRows.map(x => `<tr>${logHead.map(h => `<td style="text-align:left">${esc(h === "詳細" ? String(x[h] || "").slice(0, 300) : x[h])}</td>`).join("")}</tr>`).join("")}</tbody></table></div></details>` : "";
+  document.getElementById("lgBody").innerHTML = `<div class="card"><h2>エラーの記録（${list.length}種類・${logRows.length}件）</h2>
+    <div class="hint">アプリの不具合やサーバの失敗を自動で記録しています。同じ種類のエラーを1行にまとめ、回数の多い順に並べました。<br>
+    直すときは、この一覧のCSVか、届いたメールの本文を Claude に渡すと、原因を探しやすくなります。直した版のあとも同じエラーが出ていないかは「版」の列で確かめられます。</div>
+    ${sumHtml}${rawHtml}</div>${errMail ? errMailCard() : ""}`;
+}
+function errMailCard() {
+  const m = errMail, chosen = m.to || [];
+  return `<div class="card"><h2>エラーのメール（管理者だけが変えられます）</h2>
+    <div class="hint">同じ種類のエラーは${m.everyHours}時間に1通にまとめ、1日${m.perDay}通までにしています。点検の異常のお知らせが送れなくならないよう、その日のメールの残りが少ないときは送りません（記録は残ります）。${m.quota !== "" ? `<br>今日のメールの残り：あと${esc(m.quota)}通` : ""}<br>
+    送り先をだれも選ばないときは、管理者全員に送ります。</div>
+    ${m.admins.map((a, i) => `<label class="check"><input type="checkbox" id="emTo${i}" ${chosen.indexOf(a.email) >= 0 ? "checked" : ""}> ${esc(a.name)}（${esc(a.email)}）</label>`).join("")}
+    <label class="check"><input type="checkbox" id="emOff" ${m.off ? "checked" : ""}> メールは送らず、記録だけにする</label>
+    <div class="row" style="margin-top:10px"><button class="primary" onclick="saveErrMail()">保存</button><button onclick="testErrMail()">テストのエラーを送る</button></div></div>`;
+}
+async function saveErrMail() {
+  const to = errMail.admins.filter((a, i) => document.getElementById("emTo" + i).checked).map(a => a.email);
+  try { const r = await callApi("save_error_settings", { to: to, off: document.getElementById("emOff").checked }); errMail = r.mail; msg("エラーのメールの設定を保存しました", "ok"); drawErrors(); }
+  catch (e) { showError(e); }
+}
+async function testErrMail() {
+  try { await callApi("test_error_report", {}); }
+  catch (e) {
+    if (isNetworkError(e)) { showError(new Error("電波がないため送れませんでした")); return; }
+    if (String(e.message).indexOf("エラー番号") < 0) { showError(e); return; } // サーバがまだ古い版のとき
+    msg("テストのエラーを記録しました。メールが届くか確かめてください。", "ok");
+    loadLogs();
+  }
 }
 function exportLogsCsv() {
   if (!logRows.length) { msg("先に「表示」を押してください", "err"); return; }
@@ -1640,7 +1690,7 @@ function renderAdminItems() {
 let users = [], permNames = {}, signup = {}, userTab = "list";
 const USER_TABS = { list: "利用者の一覧", signup: "登録の受け付け方" };
 const USER_FILTERS = { all: ["全員", () => true], on: ["有効な人", r => r.status === "有効"], off: ["停止した人", r => r.status === "停止"],
-  app: ["アプリを使う人", r => !!r.email], stock: ["在庫管理だけの人", r => !r.email] };
+  app: ["アプリを使う人", r => !!r.email], canStock: ["資機材管理ができる人", r => r.status === "有効" && (r.role === "管理者" || (r.perms ? r.perms.indexOf("stock") >= 0 : r.p_stock))], stock: ["在庫管理だけの人", r => !r.email] };
 let userFilter = "all";
 const userView = { sort: "", desc: false, show: r => USER_FILTERS[userFilter][1](r) }; // 並べ替えと絞り込みは、保存した後も保つ
 // 承認待ちの件数を「管理」と「利用者」のボタンに出す
@@ -1656,7 +1706,7 @@ async function loadUsers() {
 function drawUsers() {
   // ボタンには行の番号だけを渡す（申請した人が入れた文字を、プログラムとして動かさないため）
   const all = users.map((u, k) => u.status !== "申請中" ? "" : `
-    <div class="row" style="margin-top:8px"><span style="flex:1 1 100%">${esc(u.name)}（${esc(u.job || "職種なし")}）<br><span class="muted">${u.email ? "アプリ／" + esc(u.email) : "在庫管理だけ"}${u.staffId ? "／職員ID " + esc(u.staffId) : ""}／${esc(u.registered)}申請</span></span>
+    <div class="row" style="margin-top:8px"><span style="flex:1 1 100%">${esc(u.name)}（${esc(u.job || "職種なし")}）<br><span class="muted">${u.email ? "アプリ／" + esc(u.email) : "在庫管理だけ"}${u.staffId ? "／職員ID " + esc(u.staffId) : ""}${u.email && u.perms.indexOf("stock") >= 0 ? "／資機材管理も使う" : ""}／${esc(u.registered)}申請</span></span>
     <button class="primary" style="flex:1" onclick="decide(${k},'有効')">承認</button><button style="flex:1" onclick="decide(${k},'停止')">却下</button></div>`).filter(x => x);
   showPending(all.length);
   document.getElementById("adminBody").innerHTML = `${all.length ? `<div class="card"><div class="msg info" style="margin:0"><b>登録の申請が ${all.length} 件あります</b>${all.join("")}</div></div>` : ""}
@@ -1690,18 +1740,19 @@ async function saveSignup() {
 }
 function drawUserList() {
   const noApp = r => !String(r.email || "").trim();
-  const uses = r => noApp(r) ? "在庫だけ" : r.staffId ? "アプリと在庫" : "アプリ";
-  const perm = r => noApp(r) ? "―" : r.role === "管理者" ? "できる" : "";
+  // 在庫の操作には職員IDが要るので、チェックがあっても番号がない人は、そのことが分かるようにする
+  const uses = r => noApp(r) ? "在庫だけ" : r.staffId && (r.p_stock || r.role === "管理者") ? "アプリと在庫" : r.p_stock && r.role !== "管理者" ? "アプリ（職員IDなし）" : "アプリ";
+  const perm = (r, p) => noApp(r) ? (p === "stock" ? "できる" : "―") : r.role === "管理者" ? "できる" : "";
   const order = { "申請中": "1", "有効": "2", "停止": "3" };
   drawSheet("usBody", "利用者の一覧と権限",
     `見出しを押すと並べ替えられます。マスを押して書き換え、最後に「まとめて保存」。
-    <details style="margin-top:8px"><summary>人の足し方・直し方</summary>・<b>アプリを使う人</b>：「＋ 行を追加」で、氏名、メール、初期パスワード（8文字以上）を入れます<br>・<b>在庫管理だけの人</b>：氏名と職員IDを入れます。ログイン済みの棚の端末で使います<br>・<b>両方使う人</b>：同じ行にメールと職員IDを入れます。在庫だけの人にも、あとからメールとパスワードを足せます<br>・職員IDは6桁の数字です（練習では 999999）<br>・パスワードを忘れた人は「新しいパスワード」に入れて保存します<br>・やめた人は状態を「停止」にします。使えなくなり、記録は残ります</details>
-    <details style="margin-top:8px"><summary>権限の決め方</summary>・<b>管理者</b>：全部できます。利用者の管理とリンク集は管理者だけです<br>・<b>一般</b>：点検・期限・貸出・履歴が使えます。次の4つは、職種に関係なく、任せたい人だけチェックします<br>　<b>点検内容の編集</b>：点検の種類、品目、定期予定を変える<br>　<b>記録の確認</b>：誰がいつ操作したかの記録を見る、貸出の記録を直す<br>　<b>研究データ</b>：集計を見る、時間を測る期間と出動件数を入れる<br>　<b>返却QR</b>：返却用のURLを見る、キーを変える<br>・在庫だけの人はログインしないので、権限は付けられません（「―」と出ます）<br>・変えた権限はすぐ効きます。画面のボタンは、本人がアプリを開き直すと変わります</details>`,
+    <details style="margin-top:8px"><summary>人の足し方・直し方</summary>・<b>アプリを使う人</b>：「＋ 行を追加」で、氏名、メール、初期パスワード（8文字以上）を入れます<br>・<b>在庫管理だけの人</b>：氏名と職員IDを入れます。ログイン済みの棚の端末で使います<br>・<b>両方使う人</b>：同じ行にメールと職員IDを入れ、「資機材管理」にチェックします。在庫だけの人にも、あとからメールとパスワードを足せます<br>・職員IDは6桁の数字です（練習では 999999）<br>・パスワードを忘れた人は「新しいパスワード」に入れて保存します<br>・やめた人は状態を「停止」にします。使えなくなり、記録は残ります</details>
+    <details style="margin-top:8px"><summary>権限の決め方</summary>・<b>管理者</b>：全部できます。利用者の管理とリンク集は管理者だけです<br>・<b>一般</b>：点検・期限・貸出・履歴が使えます。次の5つは、職種に関係なく、任せたい人だけチェックします<br>　<b>資機材管理</b>：在庫の補充・取り出し・返却をする（職員IDも必要です。在庫管理の画面を公開してから効きます）<br>　<b>点検内容の編集</b>：点検の種類、品目、定期予定を変える<br>　<b>記録の確認</b>：誰がいつ操作したかの記録を見る、貸出の記録を直す<br>　<b>研究データ</b>：集計を見る、時間を測る期間と出動件数を入れる<br>　<b>返却QR</b>：返却用のURLを見る、キーを変える<br>・在庫だけの人は、資機材管理だけができます。ほかの権限は、ログインしないので付けられません（「―」と出ます）<br>・変えた権限はすぐ効きます。画面のボタンは、本人がアプリを開き直すと変わります</details>`,
     [{ key: "name", label: "氏名", width: 120, sticky: true },
      { key: "status", label: "状態", type: "select", options: ["有効", "停止", "申請中"], width: 100, sortValue: r => order[r.status] },
      { key: "uses", label: "使うもの", fixed: uses },
      { key: "role", label: "役割", type: "select", options: ["一般", "管理者"], width: 100, redraw: true, fixed: r => noApp(r) ? "―" : "", sortValue: r => noApp(r) ? "" : r.role === "管理者" ? "1" : "2" }]
-      .concat(Object.keys(permNames).map(p => ({ key: "p_" + p, label: permNames[p], type: "check", width: 76, fixed: perm, sortValue: r => noApp(r) ? "" : r.role === "管理者" ? "1" : r["p_" + p] ? "2" : "3" })),
+      .concat(Object.keys(permNames).map(p => ({ key: "p_" + p, label: permNames[p], type: "check", width: 76, redraw: p === "stock", fixed: r => perm(r, p), sortValue: r => noApp(r) ? (p === "stock" ? "2" : "") : r.role === "管理者" ? "1" : r["p_" + p] ? "2" : "3" })),
         [{ key: "staffId", label: "職員ID（6桁）", type: "num", width: 110, redraw: true }, { key: "job", label: "職種", type: "select", options: jobOptions(users), width: 120 },
          { key: "email", label: "メールアドレス", width: 200, redraw: true, readonly: r => !!r.hasMail },
          { key: "password", label: "新しいパスワード", width: 140, placeholder: "変えるときだけ", noSort: true }, { key: "registered", label: "登録日", width: 100, readonly: () => true }]),

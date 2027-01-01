@@ -5,7 +5,7 @@
 // ・列は必ず1行目の見出し名で探す（固定の列番号は使わない）
 // ・秘密情報（署名鍵・返却受付キー）は Script Properties にだけ置く
 // =====================================================================
-const GAS_VERSION = "s1.11"; // s1.11(2026-12-31): 在庫セット（補充・取り出し・センターへ戻す・点検での照合）。ラベルは手書き / s1.10(2026-12-31): 利用者を1つの名簿に統合（マスタ_職員 → マスタ_ユーザー。メールのない人は職員IDだけで載る） / s1.8(2026-12-23): 利用登録の承認制と自動の切り替え、在庫管理の登録（職員IDと氏名）、承認待ちの件数 / s1.6(2026-12-23): 職種に関係なく利用者ごとに足せる権限（役割は「一般」「管理者」）と職員ID（6桁）、利用者の保存は全行を確かめてから書く / s1.5(2026-12-23): 点検・補充の時間の記録（タイマー、中断、研究ID、測定期間、出動件数）。点検者ごとの所要時間は管理者だけが履歴で見られ、集計と匿名CSVは研究IDにする / s1.4(2026-12-16): 管理画面にリンク集・記録の確認と修正（操作ログ・期限更新・貸出）・返却キー変更 / s1.3(2026-12-14): 使用期限を品目ごとに複数登録（入庫で追加・使用で削除） / s1.2(2026-12-14): 利用申請と承認、品目・種別・利用者の一括保存（表で編集） / s1.1(2026-12-14): 点検種別・定期予定を管理画面から編集、記録方式（済チェック）追加 / s1.0(2026-12-11): 初版
+const GAS_VERSION = "s1.13"; // s1.13(2027-01-01): 在庫セット（補充・取り出し・センターへ戻す・点検での照合）。ラベルは手書き / s1.12(2027-01-01): 権限に「資機材管理」（在庫の補充・取り出し・返却）を追加。staffById_ が stock（使えるか）を返す / s1.11(2027-01-01): エラーの自動報告（サーバの例外・画面の不具合・送信待ちの取りこぼしを「DB_エラー」に残し、同じエラーはまとめて管理者にメール） / s1.10(2026-12-31): 利用者を1つの名簿に統合（マスタ_職員 → マスタ_ユーザー。メールのない人は職員IDだけで載る） / s1.8(2026-12-23): 利用登録の承認制と自動の切り替え、在庫管理の登録（職員IDと氏名）、承認待ちの件数 / s1.6(2026-12-23): 職種に関係なく利用者ごとに足せる権限（役割は「一般」「管理者」）と職員ID（6桁）、利用者の保存は全行を確かめてから書く / s1.5(2026-12-23): 点検・補充の時間の記録（タイマー、中断、研究ID、測定期間、出動件数）。点検者ごとの所要時間は管理者だけが履歴で見られ、集計と匿名CSVは研究IDにする / s1.4(2026-12-16): 管理画面にリンク集・記録の確認と修正（操作ログ・期限更新・貸出）・返却キー変更 / s1.3(2026-12-14): 使用期限を品目ごとに複数登録（入庫で追加・使用で削除） / s1.2(2026-12-14): 利用申請と承認、品目・種別・利用者の一括保存（表で編集） / s1.1(2026-12-14): 点検種別・定期予定を管理画面から編集、記録方式（済チェック）追加 / s1.0(2026-12-11): 初版
 
 // ---------- シート定義（見出しの並び）。新しい列は末尾に足す ----------
 const SHEETS = {
@@ -24,7 +24,9 @@ const SHEETS = {
   dispatch: { name: "DB_出動件数",       head: ["日付", "出動件数", "更新日時"] },
   setKinds: { name: "マスタ_セット種別", head: ["セット種別ID", "名称", "棚の箱", "品目ID一覧", "棚の最低数", "目安月数", "知らせる月数", "戻す月数", "説明", "並び順", "有効"] },
   sets:     { name: "DB_セット",         head: ["セット番号", "セット種別ID", "名称", "期限", "場所", "品目ID", "組んだ人", "登録日時", "更新日時"] },
-  moves:    { name: "DB_セット移動",     head: ["日時", "操作", "セット番号", "名称", "期限", "移動元", "移動先", "操作者", "端末の利用者", "理由", "実際の時刻", "状態", "送信ID"] }
+  moves:    { name: "DB_セット移動",     head: ["日時", "操作", "セット番号", "名称", "期限", "移動元", "移動先", "操作者", "端末の利用者", "理由", "実際の時刻", "状態", "送信ID"] },
+  // s1.11：エラーの自動報告。パスワード・トークン・返却キー・職員IDは書かない（reqSummary_ で外す）
+  errors:   { name: "DB_エラー",         head: ["日時", "エラー番号", "分類", "種類", "場所", "操作", "利用者", "エラー", "直す場所", "保存", "入力の要点", "直前の操作", "画面", "端末", "版", "メール", "詳細"] }
 };
 const RETURN_PARTS = ["バックボード本体", "ヘッドイモビ", "ベルト3本", "頸椎カラー"];
 const TOKEN_DAYS = 30;
@@ -138,6 +140,241 @@ function writeLog(user, op, detail) {
 }
 
 // =====================================================================
+// エラーの自動報告（s1.11）
+// ・想定外の例外（サーバ）と、画面で起きた不具合（report_client_error）を「DB_エラー」に1件1行で残す
+// ・管理者へメールする。同じ種類のエラーは6時間に1通にまとめ、1日10通まで。
+//   点検の異常のお知らせが送れなくならないよう、その日のメールの残りが少ないときは送らない
+// ・入力の要点には、パスワード・トークン・返却キー・職員IDを入れない。配列や入れ子は件数と項目名だけ
+// ・報告の処理が失敗しても、元の処理の結果は変えない（ここでは例外を外へ出さない）
+// =====================================================================
+const ERR_MAIL_EVERY_HOURS = 6;   // 同じ種類のエラーは、この時間に1通だけメールする
+const ERR_MAIL_PER_DAY = 10;      // エラーのメールは1日にこの通数まで
+const ERR_MAIL_KEEP_QUOTA = 30;   // その日のメール残数がこれより少ないときは送らない（点検の異常のお知らせ用に取っておく）
+const ERR_CLIENT_PER_DAY = 200;   // 画面からの報告を記録するのは1日にこの件数まで（いたずら対策）
+const TEST_ERROR_MESSAGE = "テスト：エラーの自動報告の確認です（管理画面のボタンから送りました）";
+const SECRET_KEY_RE = /pass|token|secret|hash|salt|^k$|key|staff|職員|パスワード/i;
+const WRITE_ACTION_RE = /^(save_|submit_|update_|return_|cancel_|rotate_|request_|bootstrap_admin$|qr_return$|change_password$)/;
+const ACTION_NAMES = {
+  login: "ログイン", bootstrap_admin: "最初の管理者の登録", request_access: "アプリの利用登録", request_staff: "在庫管理の登録", qr_return: "QRコードでの返却",
+  return_check: "返却QRの確認", fetch_master: "点検の種類と品目の読み込み", submit_inspection: "点検の保存", fetch_records: "点検記録の読み込み",
+  update_expiry: "使用期限の更新", fetch_loans: "貸出一覧の読み込み", save_loan: "貸出の登録", return_loan: "返却の登録", change_password: "パスワードの変更",
+  fetch_timer: "タイマーの読み込み", submit_timing: "作業時間の保存", cancel_timing: "作業時間の取消", fetch_users: "利用者一覧の読み込み",
+  save_users: "利用者の保存", save_user: "利用者の保存", save_staff: "在庫管理の利用者の保存", save_signup_settings: "登録の受け付け方の保存",
+  save_items: "品目の保存", save_item: "品目の保存", save_types: "点検の種類の保存", save_type: "点検の種類の保存", save_schedules: "定期予定の保存",
+  fetch_expiry_log: "期限更新記録の読み込み", get_return_key: "返却QRの表示", rotate_return_key: "返却キーの変更", fetch_admin_info: "管理画面の読み込み",
+  save_links: "リンク集の保存", fetch_table: "記録の読み込み", save_loans: "貸出記録の修正", fetch_timings: "研究データの読み込み",
+  fetch_history_detail: "履歴の詳細の読み込み", save_timing_settings: "測定期間の保存", save_dispatch: "出動件数の保存",
+  save_error_settings: "エラーのメールの設定の保存", test_error_report: "エラーの自動報告のテスト"
+};
+function actionLabel_(a) { const s = String(a || ""); return s ? (ACTION_NAMES[s] ? ACTION_NAMES[s] + "（" + s + "）" : s) : "（不明）"; }
+
+// 入力の要点。秘密になりうる項目は名前ごと外し、配列は件数、入れ子は項目名だけにする（中の値は出さない）
+function reqSummary_(req) {
+  if (!req || typeof req !== "object") return "";
+  return Object.keys(req).filter(k => k !== "action" && !SECRET_KEY_RE.test(k)).slice(0, 20).map(k => {
+    const v = req[k];
+    if (v === null || v === undefined || v === "") return k + "=空";
+    if (Array.isArray(v)) return k + "=[" + v.length + "件]";
+    if (typeof v === "object") return k + "={" + Object.keys(v).filter(x => !SECRET_KEY_RE.test(x)).slice(0, 10).join(",") + "}";
+    const s = String(v).replace(/\s+/g, " ");
+    return k + "=" + (s.length > 40 ? s.slice(0, 40) + "…" : s);
+  }).join(", ").slice(0, 600);
+}
+
+// スタックの中のURLを短くする（画面のファイル名だけ残し、ほかのURLは[URL]に）
+function shortenUrls_(s) {
+  return String(s || "").replace(/https?:\/\/[^\s)'"]*?\/([\w.-]+\.(?:html|js))(\?[^\s):]*)?/g, "$1").replace(/https?:\/\/[^\s)'"]+/g, "[URL]");
+}
+
+// 直す場所の手がかり：スタックのうち、このアプリのファイルの行を上から2つ（例 readTable（Code.gs 62行目） ← fetchLoans（Code.gs 900行目））
+// ブラウザの拡張機能など、ほかのスクリプトの行は使わない
+const APP_FILES_RE = /^(?:Code|Seed|index\.html|timer\.html|return\.html|stock\.html|api\.js|config\.js|sw\.js)$/;
+function whereInCode_(stack) {
+  const out = [];
+  String(stack || "").split("\n").forEach(line => {
+    if (out.length >= 2) return;
+    const m = line.match(/(?:at\s+(?:async\s+)?([^\s(]+)\s+\()?(?:([^\s(@]*)@)?\(?(?:[^\s()@]*\/)?([\w.-]+):(\d+)(?::\d+)?\)?\s*$/);
+    if (!m || !APP_FILES_RE.test(m[3])) return;
+    const file = m[3] === "Code" || m[3] === "Seed" ? m[3] + ".gs" : m[3];
+    const fn = String(m[1] || m[2] || "").replace(/^async\*/, "");
+    out.push((fn && fn !== "<anonymous>" ? fn : "") + "（" + file + " " + m[4] + "行目）");
+  });
+  return out.join(" ← ");
+}
+
+// 分類。「混み合い」は同時の保存が重なっただけで、不具合とは限らないのでメールしない
+function errCategory_(message) {
+  const m = String(message || "");
+  if (m === TEST_ERROR_MESSAGE) return "テスト";
+  if (m.indexOf("他の保存処理と重なりました") >= 0) return "混み合い";
+  if (m.indexOf("SHEET_ID") >= 0) return "初期設定";
+  if (/too many times|quota|Service invoked|上限|Exceeded maximum execution time|時間を超え/i.test(m)) return "Googleの上限";
+  return "不具合";
+}
+
+// 同じ種類かどうか：場所・操作・エラー文（数字は除く）・直す場所で見分ける
+function errKind_(where, action, message, spot) {
+  const base = [where, action, String(message).replace(/\d+/g, "#").slice(0, 200), spot].join("|");
+  return bytesToHex(Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, base, Utilities.Charset.UTF_8)).slice(0, 8);
+}
+
+// メールの送り先の設定（Script Properties の ERROR_SETTINGS）。to が空なら、有効な管理者全員
+function errorSettings_() {
+  let s = {};
+  try { s = JSON.parse(props().getProperty("ERROR_SETTINGS") || "{}"); } catch (e) { s = {}; }
+  return { off: s.off === true, to: Array.isArray(s.to) ? s.to.map(emailOf_).filter(x => x) : [] };
+}
+function activeAdmins_() {
+  return readTable("users").rows.filter(r => String(r["役割"]).trim() === "管理者" && isOn(r["有効"]) && emailOf_(r["メールアドレス"]))
+    .map(r => ({ email: emailOf_(r["メールアドレス"]), name: String(r["氏名"] || "") }));
+}
+function errorMailTo_() {
+  const admins = activeAdmins_().map(a => a.email), to = errorSettings_().to.filter(x => admins.indexOf(x) >= 0);
+  return to.length ? to : admins; // 選んだ人が全員停止・役割変更になっていたら、管理者全員に戻す
+}
+function errorMailInfo_() {
+  const s = errorSettings_();
+  let quota = "";
+  try { quota = MailApp.getRemainingDailyQuota(); } catch (e) { quota = ""; }
+  return { off: s.off, to: s.to, admins: activeAdmins_(), everyHours: ERR_MAIL_EVERY_HOURS, perDay: ERR_MAIL_PER_DAY, quota: quota };
+}
+function saveErrorSettings(req, admin) {
+  const admins = activeAdmins_().map(a => a.email);
+  const to = (Array.isArray(req.to) ? req.to : []).map(emailOf_).filter(x => admins.indexOf(x) >= 0);
+  props().setProperty("ERROR_SETTINGS", JSON.stringify({ off: req.off === true, to: to }));
+  writeLog(admin.email, "エラーのメールの設定", req.off === true ? "メールしない（記録だけ）" : (to.length ? to.length + "人に送る" : "管理者全員に送る"));
+  return ok({ mail: errorMailInfo_() });
+}
+
+// 1日の数を数える（Script Properties。日付が変わったら0から）
+function countToday_(name, add) {
+  const key = "ERR_COUNT_" + name, d = todayYmd();
+  let c = {};
+  try { c = JSON.parse(props().getProperty(key) || "{}"); } catch (e) { c = {}; }
+  if (c.d !== d) c = { d: d, n: 0 };
+  if (add) { c.n++; props().setProperty(key, JSON.stringify(c)); }
+  return c.n;
+}
+
+// メールを送るかどうか。送らない理由は「メール」列に残す
+function errMailDecision_(kind, o, category) {
+  if (o.noMail) return { send: false, label: "送らない（メールの送信そのものの失敗）" };
+  if (category === "混み合い") return { send: false, label: "送らない（混み合い。一覧で回数を見る）" };
+  if (errorSettings_().off) return { send: false, label: "送らない（設定で記録だけ）" };
+  const cache = CacheService.getScriptCache(), ck = "errmail_" + kind;
+  let st = {};
+  try { st = JSON.parse(cache.get(ck) || "{}"); } catch (e) { st = {}; }
+  const now = Date.now();
+  if (category !== "テスト" && st.last && now - st.last < ERR_MAIL_EVERY_HOURS * 3600000) {
+    st.held = (st.held || 0) + 1;
+    cache.put(ck, JSON.stringify(st), 21600);
+    return { send: false, label: "まとめた（同じエラーは" + ERR_MAIL_EVERY_HOURS + "時間に1通）" };
+  }
+  if (countToday_("MAIL", false) >= ERR_MAIL_PER_DAY) return { send: false, label: "控えた（エラーのメールは1日" + ERR_MAIL_PER_DAY + "通まで）" };
+  let quota = 100;
+  try { quota = MailApp.getRemainingDailyQuota(); } catch (e) { quota = 100; }
+  if (quota < ERR_MAIL_KEEP_QUOTA) return { send: false, label: "控えた（点検の異常のお知らせ用に、その日のメールの残りを取っておく）" };
+  return { send: true, held: st.last ? (st.held || 0) : 0, label: "送信", cacheKey: ck };
+}
+
+// 報告の本体。エラー番号を返す（記録できなかったときは空）
+// o: { where:"サーバ"|"画面", action, user, userLabel, req, message, stack, saved, page, ua, version, trail, noMail }
+function reportError_(o) {
+  try {
+    const message = String(o.message || "（内容なし）").slice(0, 500);
+    const stack = shortenUrls_(String(o.stack || "")).slice(0, 3000);
+    const spot = o.spot || whereInCode_(stack);
+    const category = errCategory_(message);
+    const kind = errKind_(o.where, o.action, message, spot);
+    const id = "E" + Utilities.formatDate(new Date(), TZ, "MMdd-HHmmss") + "-" + Utilities.getUuid().slice(0, 4);
+    const who = o.userLabel || (o.user ? o.user.name + "（ログイン中）" : "ログインしていない人");
+    const saved = o.saved || (o.where === "サーバ" && WRITE_ACTION_RE.test(String(o.action || "")) ? "保存されていない可能性あり（書き込む操作の途中で止まった）" : "");
+    const version = o.version || "サーバ " + GAS_VERSION;
+    const summary = o.summary !== undefined ? o.summary : reqSummary_(o.req);
+    const row = {
+      "日時": nowStr(), "エラー番号": id, "分類": category, "種類": kind, "場所": safe(o.where), "操作": safe(actionLabel_(o.action), 100), "利用者": safe(who, 100),
+      "エラー": safe(message, 500), "直す場所": safe(spot, 200), "保存": safe(saved, 100), "入力の要点": safe(summary, 600), "直前の操作": safe(o.trail || "", 300),
+      "画面": safe(o.page || "", 100), "端末": safe(o.ua || "", 200), "版": safe(version, 60), "詳細": safe(stack, 3000)
+    };
+    const mail = errMailDecision_(kind, o, category);
+    row["メール"] = mail.label;
+    if (mail.send) {
+      row["メール"] = sendErrorMail_(row, mail.held) ? "送信" : "送れなかった（メールの送信失敗）";
+      if (row["メール"] === "送信") {
+        countToday_("MAIL", true);
+        CacheService.getScriptCache().put(mail.cacheKey, JSON.stringify({ last: Date.now(), held: 0 }), 21600);
+      }
+    }
+    appendByHeader(readTable("errors"), row);
+    return id;
+  } catch (e) {
+    // 記録もできないとき（初期設定前など）は、GASの実行ログにだけ残す
+    try { console.error("エラーの報告に失敗: " + (e && e.message) + " / 元のエラー: " + (o && o.message)); } catch (x) { /* 何もしない */ }
+    return "";
+  }
+}
+
+// エラーのメール。1通で「誰が・何をしていて・何が起き・どこを直すか」がわかるようにする
+function sendErrorMail_(row, held) {
+  try {
+    const to = errorMailTo_();
+    if (!to.length) return false;
+    const subject = "【資機材管理】" + (row["分類"] === "テスト" ? "エラー報告のテスト" : "エラー（" + row["分類"] + "）") + "：" + String(row["操作"]).replace(/（[a-z_ ]+）$/, "") + " " + row["エラー番号"];
+    const L = [];
+    L.push("資機材管理アプリでエラーが起きました。内容は次のとおりです。", "");
+    L.push("いつ：" + row["日時"]);
+    L.push("誰が：" + row["利用者"]);
+    L.push("何をしていたか：" + row["操作"]);
+    if (row["画面"]) L.push("画面：" + row["画面"]);
+    L.push("どんなエラー：" + String(row["エラー"]).replace(/^'/, ""));
+    if (row["保存"]) L.push("保存：" + row["保存"]);
+    if (row["直す場所"]) L.push("直す場所の手がかり：" + row["直す場所"]);
+    if (row["入力の要点"]) L.push("入力の要点：" + String(row["入力の要点"]).replace(/^'/, ""));
+    if (row["直前の操作"]) L.push("直前の操作：" + row["直前の操作"]);
+    if (row["端末"]) L.push("端末：" + row["端末"]);
+    L.push("版：" + row["版"]);
+    if (held) L.push("同じエラー：前のメールのあと、ほかに " + held + " 回起きています（同じエラーは" + ERR_MAIL_EVERY_HOURS + "時間に1通にまとめています）");
+    L.push("エラー番号：" + row["エラー番号"] + "（種類 " + row["種類"] + "）", "");
+    if (row["場所"] === "画面" && row["利用者"] === "ログインしていない人") L.push("※ログインしていない画面からの報告です。内容は送った端末が書いたもので、サーバでは確かめていません。", "");
+    L.push("これまでのエラーは、アプリの「管理 → 記録の確認 → エラーの記録」で、回数の多い順に見られます。");
+    L.push("直すときは、このメールの本文をそのまま Claude に貼ると、原因を探しやすくなります。", "");
+    L.push("---- 開発用の詳しい情報 ----", String(row["詳細"] || "（なし）").replace(/^'/, ""));
+    MailApp.sendEmail({ to: to.join(","), subject: subject, body: L.join("\n") });
+    return true;
+  } catch (e) {
+    writeLog("system", "メール送信失敗", "エラーのお知らせ " + row["エラー番号"] + "：" + String(e));
+    return false;
+  }
+}
+
+// 画面からの報告（ログインなしでも受け付ける。返却受付の画面など）。記録は1日に上限まで
+function reportClientError(req) {
+  let user = null;
+  try { user = currentUser(req.token); } catch (e) { user = null; }
+  if (countToday_("CLIENT", false) >= ERR_CLIENT_PER_DAY) return ok({ saved: false });
+  countToday_("CLIENT", true);
+  const kind = String(req.kind || "画面の不具合").slice(0, 40);
+  const page = String(req.page || "").split(/[?#]/)[0].replace(/[^\w.\-]/g, "").slice(0, 40) + (req.view ? " の「" + String(req.view).slice(0, 20) + "」" : "");
+  const id = reportError_({
+    where: "画面", action: String(req.op || kind).slice(0, 60), user: user, summary: req.detail ? shortenUrls_(String(req.detail)).slice(0, 300) : "",
+    message: shortenUrls_(kind + "：" + String(req.message || "").slice(0, 400)), stack: String(req.stack || "").slice(0, 3000),
+    page: page, ua: shortUa_(req.ua), version: "画面 " + String(req.appVersion || "?").slice(0, 20) + "・サーバ " + GAS_VERSION,
+    trail: shortenUrls_(String(req.trail || "")).slice(0, 300)
+  });
+  return ok({ saved: !!id, id: id });
+}
+
+// 端末の名前を短く（例 iPhone iOS 17.2 Safari）
+function shortUa_(ua) {
+  const s = String(ua || "");
+  if (!s) return "";
+  const dev = /iPad/.test(s) ? "iPad" : /iPhone/.test(s) ? "iPhone" : /Android/.test(s) ? "Android" : /Macintosh/.test(s) ? "Mac" : /Windows/.test(s) ? "Windows" : "その他";
+  const os = (s.match(/OS (\d+[_.]\d+)/) || [])[1];
+  const br = /CriOS|Chrome\//.test(s) ? "Chrome" : /Edg\//.test(s) ? "Edge" : /Firefox|FxiOS/.test(s) ? "Firefox" : /Safari/.test(s) ? "Safari" : "";
+  return [dev, os ? "iOS " + os.replace("_", ".") : "", br, /standalone/.test(s) ? "ホーム画面から" : ""].filter(x => x).join(" ");
+}
+
+// =====================================================================
 // 認証（メール＋パスワード → HMAC署名トークン）
 // =====================================================================
 function bytesToHex(bytes) { return bytes.map(b => (b < 0 ? b + 256 : b).toString(16).padStart(2, "0")).join(""); }
@@ -178,7 +415,8 @@ function currentUser(token) {
 
 // ---------- 権限（s1.6） ----------
 // 役割は「管理者」と「一般」。管理者は全部できる。一般の人には、職種に関係なく下の権限を1人ずつ足せる（シートの「追加権限」列に名前をカンマ区切りで保存）
-const PERMS = { master: "点検内容の編集", records: "記録の確認", research: "研究データ", qr: "返却QR" };
+const PERMS = { stock: "資機材管理", master: "点検内容の編集", records: "記録の確認", research: "研究データ", qr: "返却QR" };
+// stock（資機材管理）は、在庫の操作で職員IDを入れた本人が使えるかどうか。端末にログインしている人ではなく、staffById_ の stock で見る
 // 操作ごとに必要な権限。ここに無い管理操作（利用者・リンク集など）は管理者だけができる
 const ACTION_PERM = {
   save_item: "master", save_items: "master", save_type: "master", save_types: "master", save_schedules: "master",
@@ -189,6 +427,7 @@ const ACTION_PERM = {
 };
 function permsOf_(u, isAdmin) {
   if (isAdmin) return Object.keys(PERMS);
+  if (!emailOf_(u["メールアドレス"])) return ["stock"]; // 在庫管理だけの人は、いつも在庫だけ使える。止めるときは状態を「停止」にする
   const names = String(u["追加権限"] || "").split(",").map(x => x.trim());
   return Object.keys(PERMS).filter(k => names.indexOf(PERMS[k]) >= 0);
 }
@@ -202,11 +441,12 @@ function staffIdOf_(u) {
   return /^\d{1,6}$/.test(v) ? v.padStart(6, "0") : "";
 }
 // 職員IDから人を引く（在庫管理で「誰がしたか」を残すとき用）。有効な人だけ。いなければ null
+// stock：資機材管理を使ってよい人か。在庫の操作では、名前が見つかっても stock が false なら断る
 function staffById_(id) {
   if (!validStaffId(id)) return null;
   const f = r => staffIdOf_(r) === String(id) && isOn(r["有効"]);
   const u = readTable("users").rows.find(f);
-  return u ? { name: String(u["氏名"]), job: String(u["職種"] || "") } : null;
+  return u ? { name: String(u["氏名"]), job: String(u["職種"] || ""), stock: permsOf_(u, roleOf_(u["役割"]) === "管理者").indexOf("stock") >= 0 } : null;
 }
 // 名簿の行の見分け方。メールがある人はメール、ない人（在庫管理だけの人）は職員ID
 function emailOf_(v) { return String(v || "").trim().toLowerCase(); }
@@ -285,7 +525,9 @@ function doGet(e) {
     }
     return ok({ message: "資機材管理API", ready: !!props().getProperty("SHEET_ID") });
   } catch (err) {
-    return ng(String(err && err.message || err));
+    const message = String(err && err.message || err);
+    const id = reportError_({ where: "サーバ", action: "GET " + String(e && e.parameter && e.parameter.action || ""), message: message, stack: err && err.stack });
+    return ng(message + (id ? "（エラー番号 " + id + "）" : ""));
   }
 }
 
@@ -299,8 +541,9 @@ function doPost(e) {
   } catch (err) {
     return ng("送信データを読み取れませんでした", "bad_request");
   }
+  let user = null, action = "";
   try {
-    const action = String(req.action || "");
+    action = String(req.action || "");
 
     // ---- ログイン不要の操作 ----
     if (action === "bootstrap_status") return ok({ needsAdmin: readTable("users").rows.length === 0 });
@@ -311,9 +554,10 @@ function doPost(e) {
     if (action === "request_staff") return requestStaff(req);
     if (action === "return_check") return ok({ valid: checkReturnKey(req.k), parts: RETURN_PARTS });
     if (action === "qr_return") return qrReturn(req);
+    if (action === "report_client_error") return reportClientError(req);
 
     // ---- ここから先はログイン必須 ----
-    const user = currentUser(req.token);
+    user = currentUser(req.token);
     if (!user) return ng("ログインの有効期限が切れました。もう一度ログインしてください。", "auth");
 
     switch (action) {
@@ -354,7 +598,7 @@ function doPost(e) {
       case "rotate_return_key": return rotateReturnKey(user);
       case "fetch_admin_info": return fetchAdminInfo();
       case "save_links": return saveLinks(req, user);
-      case "fetch_table": return fetchTable(req);
+      case "fetch_table": return fetchTable(req, user);
       case "save_loans": return saveLoans(req, user);
       case "fetch_timings": return fetchTimings(req);
       case "fetch_history_detail": return fetchHistoryDetail(req);
@@ -362,10 +606,15 @@ function doPost(e) {
       case "save_dispatch": return saveDispatch(req, user);
       case "save_set_kinds": return saveSetKinds(req, user);
       case "save_stock_settings": return saveStockSettings(req, user);
+      case "save_error_settings": return saveErrorSettings(req, user);
+      case "test_error_report": throw new Error(TEST_ERROR_MESSAGE);
     }
     return ng("不明な操作です: " + action, "bad_request");
   } catch (err) {
-    return ng(String(err && err.message || err));
+    // 想定外の例外。誰が・何の操作で・どんなエラーかを「DB_エラー」に残し、管理者に知らせる
+    const message = String(err && err.message || err);
+    const id = reportError_({ where: "サーバ", action: action, user: user, req: req, message: message, stack: err && err.stack });
+    return ng(message + (id ? "（エラー番号 " + id + "。管理者が記録を確認できます）" : ""));
   }
 }
 
@@ -484,10 +733,12 @@ function requestAccess(req) {
     if (t.rows.some(r => String(r["メールアドレス"]).trim().toLowerCase() === email)) return ng("このメールアドレスは登録済みか、申請中です。管理者に確認してください。");
     if (signupFull_(t.rows)) return ng("申請が混み合っています。管理者に直接連絡してください。");
     const auto = signupSettings_().appAuto;
+    // 職員IDを入れた人は、資機材管理も使う人とみなす。どちらも承認なしになるのは、在庫管理の登録も「自動」のときだけ
+    const stock = staffId && (!auto || signupSettings_().staffAuto);
     const salt = Utilities.getUuid();
     appendByHeader(t, { "メールアドレス": safe(email), "氏名": safe(req.name, 50), "役割": "一般", "職種": safe(req.job, 30),
       "パスワードハッシュ": hashPassword(req.password, salt), "パスワードソルト": salt, "有効": auto ? "○" : "申請中", "登録日": todayYmd(),
-      "職員ID": staffId ? "'" + staffId : "" });
+      "職員ID": staffId ? "'" + staffId : "", "追加権限": stock ? PERMS.stock : "" });
     writeLog(email, auto ? "利用登録（自動）" : "利用申請", String(req.name).slice(0, 50));
     notifyAdmins(auto ? "【資機材管理】新しい利用登録がありました" : "【資機材管理】利用申請が届きました",
       "氏名: " + String(req.name).slice(0, 50) + "\n職種: " + String(req.job || "").slice(0, 30) + "\nメール: " + email.slice(0, 200) + "\n\n" +
@@ -565,6 +816,7 @@ function saveUsers(req, admin) {
       if (x.staffId !== undefined) data["職員ID"] = staffId ? "'" + staffId : "";
       if (!email) data["追加権限"] = "";
       else if (Array.isArray(x.perms)) data["追加権限"] = Object.keys(PERMS).filter(p => x.perms.indexOf(p) >= 0).map(p => PERMS[p]).join(",");
+      else if (u && !oldMail) data["追加権限"] = PERMS.stock; // 在庫だけの人にメールを足しても、在庫は使えるまま
       if (x.password) {
         const salt = Utilities.getUuid();
         data["パスワードハッシュ"] = hashPassword(x.password, salt);
@@ -578,7 +830,7 @@ function saveUsers(req, admin) {
       // 操作ログには、変わったことだけを書く（職員IDの番号そのものは書かない）
       const notes = [status];
       if (!u || roleOf_(u["役割"]) !== role) notes.push("役割:" + role);
-      if (data["追加権限"] !== undefined && data["追加権限"] !== String(u ? u["追加権限"] : "")) notes.push("追加権限:" + (data["追加権限"] || "なし"));
+      if (email && data["追加権限"] !== undefined && data["追加権限"] !== String(u ? u["追加権限"] : "")) notes.push("追加権限:" + (data["追加権限"] || "なし"));
       if (staffId !== (u ? staffIdOf_(u) : "")) notes.push("職員IDを変更");
       if (u && data["メールアドレス"]) notes.push("アプリのログインを追加");
       if (x.password) notes.push("パスワードを設定");
@@ -820,7 +1072,10 @@ function submitInspection(req, user) {
     // 研究用の時間は、氏名のない別の表に研究IDで残す。ここで失敗しても点検の保存は止めない
     if (p.timing && !checkOnly) {
       try { appendTiming_(p.timing, { method: "自動", kind: "点検", type: type, date: p.date, submitId: p.clientSubmitId }, user); }
-      catch (e) { writeLog("system", "作業時間の記録失敗", String(e && e.message || e)); }
+      catch (e) {
+        writeLog("system", "作業時間の記録失敗", String(e && e.message || e));
+        reportError_({ where: "サーバ", action: "submit_inspection", user: user, req: p.timing, message: "作業時間の記録失敗：" + String(e && e.message || e), stack: e && e.stack, saved: "点検は保存済み。作業時間だけ残っていない" });
+      }
     }
     writeLog(user.email, "点検保存", id + " " + type["名称"]);
     if (ngList.length) notifyAdmins("【資機材管理】" + type["名称"] + "点検で異常が報告されました",
@@ -834,7 +1089,11 @@ function notifyAdmins(subject, body) {
   try {
     const to = readTable("users").rows.filter(r => String(r["役割"]).trim() === "管理者" && isOn(r["有効"])).map(r => String(r["メールアドレス"])).filter(x => x).join(",");
     if (to) MailApp.sendEmail({ to: to, subject: subject, body: body });
-  } catch (e) { /* メール失敗は記録だけ */ writeLog("system", "メール送信失敗", String(e)); }
+  } catch (e) {
+    /* メール失敗は記録だけ */
+    writeLog("system", "メール送信失敗", String(e));
+    reportError_({ where: "サーバ", action: "メール送信", message: "メール送信失敗：" + String(e && e.message || e) + "（件名 " + subject + "）", stack: e && e.stack, noMail: true });
+  }
 }
 
 // 期間内の点検記録（詳細データ付き）。日付は文字列で比較
@@ -972,8 +1231,8 @@ function saveLinks(req, admin) {
 }
 
 // 記録の確認（読み取り専用）。パスワードの列は絶対に返さない
-const VIEWABLE = { logs: "日時", expiry: "日時", loans: "登録日時", moves: "日時" };
-function fetchTable(req) {
+const VIEWABLE = { logs: "日時", expiry: "日時", loans: "登録日時", moves: "日時", errors: "日時" };
+function fetchTable(req, user) {
   const key = String(req.table || "");
   if (!VIEWABLE[key]) return ng("見られない表です", "bad_request");
   const from = isYmd(req.from) ? req.from : "0000-00-00", to = isYmd(req.to) ? req.to : "9999-99-99";
@@ -986,6 +1245,8 @@ function fetchTable(req) {
     if (key === "moves") r["期限"] = toYmd(r["期限"]);
     return r;
   }).reverse().slice(0, 1000);
+  // エラーの記録：管理者には、メールの送り先の設定も返す
+  if (key === "errors" && user && user.isAdmin) return ok({ head: SHEETS[key].head, rows: rows, mail: errorMailInfo_() });
   return ok({ head: SHEETS[key].head, rows: rows });
 }
 
